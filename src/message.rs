@@ -16,3 +16,16 @@ pub struct Message {
     pub role: Role,
     pub content: String,
 }
+
+#[derive(Debug)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub args: Vec<i64>,
+}
+
+#[derive(Debug)]
+pub struct ToolResult {
+    pub call_id: String,
+    pub outcome: Result<i64, String>,
+}

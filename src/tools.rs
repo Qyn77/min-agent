@@ -6,6 +6,8 @@
 //!
 //! 模型只提出工具调用请求，Rust 程序实际执行工具。
 
+use crate::message::{ToolCall, ToolResult};
+
 pub fn execute(name: &str, args: &[i64]) -> Result<i64, String> {
     if name == "add" {
         if args.len() != 2 {
@@ -21,4 +23,12 @@ pub fn execute(name: &str, args: &[i64]) -> Result<i64, String> {
 
 pub fn add(a: i64, b: i64) -> Result<i64, String> {
     a.checked_add(b).ok_or("整数溢出".to_string())
+}
+
+pub fn execute_call(call: ToolCall) -> ToolResult {
+    let result = execute(&call.name, &call.args);
+    return ToolResult {
+        call_id: call.id,
+        outcome: result,
+    };
 }
