@@ -3,6 +3,7 @@ mod llm;
 mod message;
 mod tools;
 
+use llm::FakeLlm;
 use message::{Message, Role};
 
 fn main() {
@@ -18,4 +19,31 @@ fn main() {
         },
     ];
     println!("对话内容：{:?}", history);
+
+    let responses: Vec<Message> = vec![
+        Message {
+            role: Role::Assistant,
+            content: String::from("第一条回复"),
+        },
+        Message {
+            role: Role::Assistant,
+            content: String::from("第二条回复"),
+        },
+        Message {
+            role: Role::Assistant,
+            content: String::from("第三条回复"),
+        },
+    ];
+
+    let mut llm = FakeLlm::new(responses);
+    println!("模型回复：{:?}", llm.chat());
+    match llm.chat() {
+        Ok(msg) => println!("模型回复：{:?}", msg),
+        Err(e) => println!("错误：{:?}", e),
+    }
+    println!("模型回复：{:?}", llm.chat());
+    match llm.chat() {
+        Ok(msg) => println!("模型回复：{:?}", msg),
+        Err(e) => println!("错误: {:?}", e),
+    }
 }

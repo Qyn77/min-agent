@@ -6,3 +6,24 @@
 //! 输入：对话历史，以及后续加入的工具描述。
 //! 输出：模型回复（普通文本或工具调用），或调用错误。
 //! 第一次实现可以使用具体类型；接第二种模型时再学习 trait。
+//!
+
+use crate::message::Message;
+
+pub struct FakeLlm {
+    responses: Vec<Message>,
+}
+
+impl FakeLlm {
+    pub fn new(responses: Vec<Message>) -> Self {
+        Self { responses }
+    }
+
+    pub fn chat(&mut self) -> Result<Message, String> {
+        if self.responses.is_empty() {
+            return Err("没有消息".to_string());
+        }
+        let msg = self.responses.remove(0);
+        Ok(msg)
+    }
+}
