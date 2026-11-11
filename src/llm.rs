@@ -8,18 +8,18 @@
 //! 第一次实现可以使用具体类型；接第二种模型时再学习 trait。
 //!
 
-use crate::message::Message;
+use crate::message::ModelReply;
 
 pub struct FakeLlm {
-    responses: Vec<Message>,
+    responses: Vec<ModelReply>,
 }
 
 impl FakeLlm {
-    pub fn new(responses: Vec<Message>) -> Self {
+    pub fn new(responses: Vec<ModelReply>) -> Self {
         Self { responses }
     }
 
-    pub fn chat(&mut self) -> Result<Message, String> {
+    pub fn chat(&mut self) -> Result<ModelReply, String> {
         if self.responses.is_empty() {
             return Err("没有消息".to_string());
         }

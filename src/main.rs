@@ -4,10 +4,10 @@ mod message;
 mod tools;
 
 use llm::FakeLlm;
-use message::{Message, Role, ToolCall};
+use message::{Message, ModelReply, Role, ToolCall};
 use tools::{execute, execute_call};
 fn main() {
-    println!("Rust Agent 学习骨架已就绪，从 README.md 的第 1 步开始。");
+    println!("Rust Agent 学习演示：消息、模型回复和工具执行。");
     let history: Vec<Message> = vec![
         Message {
             role: Role::User,
@@ -20,31 +20,25 @@ fn main() {
     ];
     println!("对话内容：{:?}", history);
 
-    let responses: Vec<Message> = vec![
-        Message {
-            role: Role::Assistant,
-            content: String::from("第一条回复"),
-        },
-        Message {
-            role: Role::Assistant,
-            content: String::from("第二条回复"),
-        },
-        Message {
-            role: Role::Assistant,
-            content: String::from("第三条回复"),
-        },
+    let responses: Vec<ModelReply> = vec![
+        ModelReply::ToolCall(ToolCall {
+            id: String::from("call_demo"),
+            name: String::from("add"),
+            args: vec![2, 3],
+        }),
+        ModelReply::Text(String::from("计算结果是 5")),
     ];
 
     let mut llm = FakeLlm::new(responses);
-    println!("模型回复：{:?}", llm.chat());
-    match llm.chat() {
-        Ok(msg) => println!("模型回复：{:?}", msg),
-        Err(e) => println!("错误：{:?}", e),
-    }
-    println!("模型回复：{:?}", llm.chat());
-    match llm.chat() {
-        Ok(msg) => println!("模型回复：{:?}", msg),
-        Err(e) => println!("错误: {:?}", e),
+    for _ in 0..3 {
+        match llm.chat() {
+            Ok(ModelReply::Text(text)) => println!("模型文本回复：{}", text),
+            Ok(ModelReply::ToolCall(call)) => println!(
+                "模型请求工具：ID={}，名称={}，参数={:?}",
+                call.id, call.name, call.args
+            ),
+            Err(error) => println!("模型错误：{}", error),
+        }
     }
 
     match execute("add", &[0, 1]) {

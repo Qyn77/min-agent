@@ -29,3 +29,9 @@ pub struct ToolResult {
     pub call_id: String,
     pub outcome: Result<i64, String>,
 }
+
+#[derive(Debug)]
+pub enum ModelReply {
+    Text(String),
+    ToolCall(ToolCall),
+}
