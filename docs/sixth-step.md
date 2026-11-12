@@ -216,4 +216,4 @@ if text == "/clear" {
 
 `cargo check --workspace --all-targets`、`cargo test --workspace`（19 个既有测试）、`cargo build`、`cargo fmt --all --check` 均通过。本小节为简单本地命令，使用实际终端和管道验证，没有新增复刻赋值逻辑的测试。
 
-第六步完成。提示词管理留待后续，当前没有新增系统身份提示词。
+第六步完成时尚未新增系统身份提示词。后续已在 [第七步](seventh-step.md) 实现集中管理和请求注入。

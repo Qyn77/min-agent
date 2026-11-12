@@ -131,9 +131,17 @@ fn real_http_adapter_round_trips_tool_request_and_result() {
     assert_eq!(requests[0]["model"], "test-model");
     assert_eq!(requests[0]["stream"], false);
     assert_eq!(requests[0]["thinking"]["type"], "disabled");
+    assert_eq!(requests[0]["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(requests[0]["messages"][0]["role"], "system");
+    assert!(
+        requests[0]["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("test-model")
+    );
     assert_eq!(
-        requests[0]["messages"],
-        json!([{"role":"user","content":"计算 17 + 26"}])
+        requests[0]["messages"][1],
+        json!({"role":"user","content":"计算 17 + 26"})
     );
     assert_eq!(requests[0]["tools"][0]["function"]["name"], "add");
     assert_eq!(
@@ -141,19 +149,20 @@ fn real_http_adapter_round_trips_tool_request_and_result() {
         json!(["a", "b"])
     );
     let messages = requests[1]["messages"].as_array().unwrap();
-    assert_eq!(messages.len(), 3);
-    assert_eq!(messages[1]["tool_calls"][0]["id"], "remote_call");
+    assert_eq!(messages.len(), 4);
+    assert_eq!(messages[0], requests[0]["messages"][0]);
+    assert_eq!(messages[2]["tool_calls"][0]["id"], "remote_call");
     let args: Value = serde_json::from_str(
-        messages[1]["tool_calls"][0]["function"]["arguments"]
+        messages[2]["tool_calls"][0]["function"]["arguments"]
             .as_str()
             .unwrap(),
     )
     .unwrap();
     assert_eq!(args, json!({"a":17,"b":26}));
-    assert_eq!(messages[2]["role"], "tool");
-    assert_eq!(messages[2]["tool_call_id"], "remote_call");
+    assert_eq!(messages[3]["role"], "tool");
+    assert_eq!(messages[3]["tool_call_id"], "remote_call");
     assert_eq!(
-        serde_json::from_str::<Value>(messages[2]["content"].as_str().unwrap()).unwrap(),
+        serde_json::from_str::<Value>(messages[3]["content"].as_str().unwrap()).unwrap(),
         json!({"result":43})
     );
 }
@@ -168,6 +177,39 @@ fn adapter_returns_plain_text_without_executing_a_tool() {
     assert_eq!(agent.run("你好".into()), Ok("你好".into()));
     assert_eq!(agent.history().len(), 2);
     server.join().unwrap();
+}
+
+#[test]
+fn system_prompt_stays_first_across_turns_and_new_sessions() {
+    let (endpoint, server) = server(
+        vec![
+            (200, reply(json!("你好"), json!([]), "stop")),
+            (200, reply(json!("这是第二轮"), json!([]), "stop")),
+            (200, reply(json!("新会话"), json!([]), "stop")),
+        ],
+        Duration::ZERO,
+    );
+    let mut agent = Agent::new(client(&endpoint), 2);
+    agent.run("旧会话第一问".into()).unwrap();
+    agent.run("旧会话第二问".into()).unwrap();
+    agent = Agent::new(client(&endpoint), 2);
+    agent.run("新会话第一问".into()).unwrap();
+    let requests = server.join().unwrap();
+    for (request, expected_length) in requests.iter().zip([2, 4, 2]) {
+        let messages = request["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), expected_length);
+        assert_eq!(messages[0]["role"], "system");
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|message| message["role"] == "system")
+                .count(),
+            1
+        );
+        assert_eq!(messages[0], requests[0]["messages"][0]);
+    }
+    assert_eq!(requests[2]["messages"][1]["content"], "新会话第一问");
+    assert_eq!(agent.history().len(), 2);
 }
 
 #[test]
@@ -207,7 +249,7 @@ fn tool_failure_is_sent_back_with_the_same_call_id() {
         Ok("结果超出范围".into())
     );
     let requests = server.join().unwrap();
-    let result = &requests[1]["messages"][2];
+    let result = &requests[1]["messages"][3];
     assert_eq!(result["tool_call_id"], "remote_call");
     assert_eq!(
         serde_json::from_str::<Value>(result["content"].as_str().unwrap()).unwrap(),

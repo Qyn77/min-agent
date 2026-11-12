@@ -17,12 +17,14 @@ codex-rust/
 │   ├── third-step.md  # 第 3 步：工具（分小节实现）
 │   ├── fourth-step.md # 第 4 步：模型回复与 Agent 循环
 │   ├── fifth-step.md  # 第 5 步：DeepSeek 官方 API
-│   └── sixth-step.md  # 第 6 步：终端多轮聊天
+│   ├── sixth-step.md  # 第 6 步：终端多轮聊天
+│   └── seventh-step.md # 第 7 步：系统提示词管理
 └── src/
     ├── lib.rs       # 公共模块入口，供主程序和测试 crate 使用
     ├── config.rs    # 启动时加载可选的 .env
     ├── main.rs      # 程序入口：读取输入、创建 Agent、打印结果
     ├── message.rs   # 消息、角色、工具调用等数据类型
+    ├── prompts.rs   # 系统提示词及模型配置标识
     ├── llm.rs       # 模型接口和假模型
     ├── llm/deepseek.rs # DeepSeek HTTP 适配器
     ├── tools.rs     # 工具描述、参数检查和执行
@@ -53,6 +55,7 @@ tests/agent-tests/
 | 4 | `agent.rs` | 调模型、执行工具、追加消息、继续循环 | 假模型先请求加法，再给最终回答；达到轮数上限能退出 | 所有权、循环、`?` |
 | 5 | `llm.rs` | 接入一个支持工具调用的真实模型 API | 真模型自主请求加法，收到结果后回答 | JSON、HTTP、环境变量，按所选客户端引入异步 |
 | 6 | `main.rs` | 终端输入和多轮对话 | 能连续提问，并在当前进程里保留上下文 | 标准输入输出、状态管理 |
+| 7 | `prompts.rs`、`llm/deepseek.rs` | 集中管理行为提示词，放在请求最前面 | 问候自然、身份按配置回答、工具调用和清空仍正常 | 字符串常量、格式化、请求消息顺序 |
 
 每一步先完成一个可运行的小闭环，再进入下一步。测试集中写在 `tests/agent-tests/tests/`，通过公开接口验证行为，方便阅读实现时专注业务流程。
 
@@ -64,6 +67,7 @@ tests/agent-tests/
 - [第 4 步：Agent 循环](docs/fourth-step.md)：4.1～4.3 已实现并验收，5 个测试通过；下一步接入真实模型 API。
 - [第 5 步：DeepSeek API](docs/fifth-step.md)：5.1～5.3 已完成，18 个离线测试及真实服务验收通过。
 - [第 6 步：终端多轮聊天](docs/sixth-step.md)：6.1～6.3 已实现并验收，支持真实多轮聊天和 `/clear` 开始新会话。
+- [第 7 步：系统提示词管理](docs/seventh-step.md)：已实现并验收，20 个离线测试通过，真实问候、身份和工具调用已验证。
 
 每一步都按「阅读教程 → 手写代码 → 验收 → 同步文档 → 提交 commit」推进。每次提交包含本步实现及相关文档，方便开源读者沿提交历史复现学习过程。教程保留题目和验收要求，完成后补充结果与关键知识点；README 的进度与实际代码保持一致。
 
@@ -102,6 +106,8 @@ cargo test --workspace
 将 `.env.example` 复制为 `.env` 并填写密钥、模型名后，直接 `cargo run` 进入真实 DeepSeek 多轮聊天。主程序和真实模型示例启动时通过 `dotenvy` 从当前目录或父目录查找 `.env`，已有环境变量优先；没有文件时也可直接使用环境变量，格式错误会明确报告。同一个 Agent 保留当前进程中的历史，支持跳过空行、`/clear` 开始新会话、`/exit` 和 EOF 退出；模型或工具链路请求失败时报告错误并结束会话。`/clear` 在本地替换 Agent，不发送模型请求。
 
 不需要密钥的旧演示通过 `cargo run --example offline` 运行。项目使用 `reqwest` 发送 HTTP、`serde` 和 `serde_json` 处理协议数据，Agent 循环由项目自己实现。
+
+助手行为在 `src/prompts.rs` 集中修改，重新编译后生效。DeepSeek 每次请求最前面加入一条系统消息，不写入用户历史，`/clear` 不会移除它。目前没有运行时提示词编辑命令或配置界面。
 
 真实模型示例位于 `examples/deepseek.rs`，设置 `DEEPSEEK_API_KEY`、`DEEPSEEK_MODEL` 后运行：
 

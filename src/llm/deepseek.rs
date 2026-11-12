@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::message::{HistoryEntry, ModelReply, Role, ToolCall};
+use crate::prompts::system_prompt;
 
 use super::LanguageModel;
 
@@ -107,32 +108,31 @@ impl LanguageModel for DeepSeekLlm {
 }
 
 fn request_body(model: &str, history: &[HistoryEntry]) -> Value {
-    let messages: Vec<Value> = history
-        .iter()
-        .map(|entry| match entry {
-            HistoryEntry::Message(message) => json!({
-                "role": match message.role { Role::User => "user", Role::Assistant => "assistant" },
-                "content": message.content,
-            }),
-            HistoryEntry::ModelReply(ModelReply::Text(text)) => {
-                json!({"role":"assistant", "content":text})
-            }
-            HistoryEntry::ModelReply(ModelReply::ToolCall(call)) => json!({
-                "role":"assistant", "content":null,
-                "tool_calls":[{"id":call.id, "type":"function", "function":{
-                    "name":call.name,
-                    "arguments":json!({"a":call.args.first(), "b":call.args.get(1)}).to_string(),
-                }}],
-            }),
-            HistoryEntry::ToolResult(result) => json!({
-                "role":"tool", "tool_call_id":result.call_id,
-                "content":match &result.outcome {
-                    Ok(value) => json!({"result":value}).to_string(),
-                    Err(error) => json!({"error":error}).to_string(),
-                },
-            }),
-        })
-        .collect();
+    // 每次请求只添加一次，不写进 Agent 历史，因此 /clear 后也仍然生效。
+    let mut messages = vec![json!({"role":"system", "content":system_prompt(model)})];
+    messages.extend(history.iter().map(|entry| match entry {
+        HistoryEntry::Message(message) => json!({
+            "role": match message.role { Role::User => "user", Role::Assistant => "assistant" },
+            "content": message.content,
+        }),
+        HistoryEntry::ModelReply(ModelReply::Text(text)) => {
+            json!({"role":"assistant", "content":text})
+        }
+        HistoryEntry::ModelReply(ModelReply::ToolCall(call)) => json!({
+            "role":"assistant", "content":null,
+            "tool_calls":[{"id":call.id, "type":"function", "function":{
+                "name":call.name,
+                "arguments":json!({"a":call.args.first(), "b":call.args.get(1)}).to_string(),
+            }}],
+        }),
+        HistoryEntry::ToolResult(result) => json!({
+            "role":"tool", "tool_call_id":result.call_id,
+            "content":match &result.outcome {
+                Ok(value) => json!({"result":value}).to_string(),
+                Err(error) => json!({"error":error}).to_string(),
+            },
+        }),
+    }));
     json!({
         "model":model, "messages":messages, "stream":false,
         "thinking":{"type":"disabled"},
