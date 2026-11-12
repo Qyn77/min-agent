@@ -1,6 +1,6 @@
 # 从零手写一个 Rust Agent
 
-这是一个逐步手写的 Rust Agent 学习项目。当前已完成使用假模型的 Agent 循环：提出工具调用、实际执行、保存结果并继续取得最终回答。尚未接入真实模型 API。
+这是一个逐步手写的 Rust Agent 学习项目。当前已完成 Agent 循环和 DeepSeek HTTP 适配器，本地模拟服务测试已通过；DeepSeek 真实服务的完整链路尚待验收。
 
 最终目标：输入一句话 → 模型提出工具调用 → Rust 执行工具 → 把结果交回模型 → 输出最终回答。
 
@@ -21,7 +21,8 @@ codex-rust/
     ├── lib.rs       # 公共模块入口，供主程序和测试 crate 使用
     ├── main.rs      # 程序入口：读取输入、创建 Agent、打印结果
     ├── message.rs   # 消息、角色、工具调用等数据类型
-    ├── llm.rs       # 假模型，之后再接真实模型 API
+    ├── llm.rs       # 模型接口和假模型
+    ├── llm/deepseek.rs # DeepSeek HTTP 适配器
     ├── tools.rs     # 工具描述、参数检查和执行
     └── agent.rs     # 对话历史和模型—工具循环
 ```
@@ -34,6 +35,7 @@ tests/agent-tests/
 ├── src/lib.rs       # 测试 crate 入口
 └── tests/
     ├── agent.rs           # Agent 行为测试
+    ├── deepseek.rs        # 本地模拟服务验证 HTTP 协议
     └── model_interface.rs # 替换模型及历史传递验证
 ```
 
@@ -58,7 +60,7 @@ tests/agent-tests/
 - [第 2 步：假模型](docs/second-step.md)：已验收，已验证顺序回复、耗尽错误，以及 `match` 的成功和错误分支。
 - [第 3 步：工具](docs/third-step.md)：3.1、3.2 已验收，工具调用与结果通过 ID 关联。
 - [第 4 步：Agent 循环](docs/fourth-step.md)：4.1～4.3 已实现并验收，5 个测试通过；下一步接入真实模型 API。
-- [第 5 步：DeepSeek API](docs/fifth-step.md)：5.1 模型接口已实现并验收，6 个测试通过；下一小节接 HTTP。
+- [第 5 步：DeepSeek API](docs/fifth-step.md)：5.1、5.2 已完成，18 个离线测试通过；5.3 待配置密钥后验证真实服务。
 - 第 6 步：终端输入与多轮对话，开始前补充教程。
 
 每一步都按「阅读教程 → 手写代码 → 验收 → 同步文档 → 提交 commit」推进。每次提交包含本步实现及相关文档，方便开源读者沿提交历史复现学习过程。教程保留题目和验收要求，完成后补充结果与关键知识点；README 的进度与实际代码保持一致。
@@ -95,6 +97,14 @@ cargo test --workspace
 
 只执行独立测试 crate：`cargo test -p codex-rust-tests`。workspace 已设置默认成员，在根目录运行 `cargo test` 也会包含它。
 
-目前不需要 API Key，也没有第三方依赖。后续直接调用模型 API 时，再按需要引入 HTTP 和 JSON 库；它们承担传输和数据解析，Agent 循环仍由你自己写。密钥通过环境变量读取，不写入源码。当前没有自动加载 `.env` 的逻辑。
+默认 `cargo run` 仍运行假模型，不需要密钥。项目现使用 `reqwest` 发送 HTTP、`serde` 和 `serde_json` 处理协议数据，Agent 循环由项目自己实现。
+
+真实模型示例位于 `examples/deepseek.rs`，设置 `DEEPSEEK_API_KEY`、`DEEPSEEK_MODEL` 后运行：
+
+```sh
+cargo run --example deepseek -- "请调用加法工具计算 17 + 26"
+```
+
+示例会发送真实 API 请求。配置和阅读指引见 [5.2 教程](docs/fifth-step.md)，程序不会自动加载 `.env`。API Key 只从环境变量读取，不写入源码。
 
 从 [第一个练习](docs/first-step.md) 开始。之后可以把你的实现发给我，或让我直接看文件，我们按「一个概念 → 一段代码 → 一个练习 → 一次校验」推进。

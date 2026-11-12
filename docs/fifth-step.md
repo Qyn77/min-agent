@@ -1,6 +1,6 @@
 # 第 5 步：接入 DeepSeek 官方 API
 
-前置条件：完成 [第 4 步](fourth-step.md)。供应商已确定为 DeepSeek 官方 API。当前状态：5.1 已实现并验收，5.2 尚未开始；尚未发送任何真实模型请求。
+前置条件：完成 [第 4 步](fourth-step.md)。供应商已确定为 DeepSeek 官方 API。当前状态：5.1、5.2 已完成，5.3 真实服务验收尚未开始；尚未发送任何真实模型请求。
 
 ## 本步要得到什么
 
@@ -82,11 +82,9 @@ cargo fmt --all --check
 
 想一想：为什么把“怎么调用模型”定义成 trait 后，Agent 的循环就能同时服务于假模型和真实模型？
 
-## 5.2 的接入计划
+## 5.2 的接入范围
 
-<!-- 5.1 的完成记录见下方，教程任务保留以便对照提交学习。 -->
-
-实现前再补具体代码练习，以下是本项目选定的范围：
+本项目选定并实现以下范围：
 
 - 定义 `DeepSeekLlm` 并实现 `LanguageModel`，HTTP 和 JSON 的转换集中在模型适配器中。
 - 使用 Chat Completions、非流式、关闭思考模式；模型名通过配置提供，接入时按官方可用列表确认。
@@ -96,7 +94,7 @@ cargo fmt --all --check
 - 处理超时、HTTP 失败、无效 JSON 和无效工具参数，不把失败伪装成正常文本回答。
 - 协议转换和错误路径测试继续放在独立测试 crate；普通测试不使用真实密钥、不联网。
 
-当前 `ModelReply` 一条只能承载一次工具调用。HTTP 接入时需要明确处理多调用响应，不能只取第一条而丢弃剩余请求；具体处理会在 5.2 中实现。
+当前 `ModelReply` 一条只能承载一次工具调用。适配器会明确拒绝多调用响应，在该轮不执行任何工具；不会只取第一条丢弃剩余请求。批量调用支持留到后续扩展。
 
 ## 官方协议参考
 
@@ -108,7 +106,7 @@ cargo fmt --all --check
 
 输入一组未写在假模型预设中的数字，观察真实响应中的工具请求、实际执行结果和后续最终回答，并核对调用 ID。再验证模型直接回答时能正常结束，以及错误和轮数上限仍能退出。
 
-当前没有配置真实请求，也没有做线上验收。下一步继续 5.2。
+真实请求示例已提供，但尚未配置密钥或执行线上验收。下一步继续 5.3。
 
 ## 5.1 完成与验收记录
 
@@ -121,3 +119,55 @@ cargo fmt --all --check
 `cargo check --workspace --all-targets`、`cargo test --workspace`（6 个测试）、`cargo run`、`cargo fmt --all --check` 全部通过，编译无警告。
 
 阅读顺序：`LanguageModel` 声明 → `impl LanguageModel for FakeLlm` → `Agent<M: LanguageModel>`。先关注“约定、实现、使用”这三处，再看测试里的第二种模型实现。
+
+## 5.2：阅读 HTTP 适配器
+
+应学习者要求由助手实现。`src/llm.rs` 保留接口和假模型，新增 `src/llm/deepseek.rs` 保存真实 HTTP 适配器，通过 `pub use` 暴露 `DeepSeekLlm`。Agent 循环无需修改。
+
+本节新增依赖：`reqwest`（blocking、JSON、TLS 功能）、`serde`（派生反序列化）和 `serde_json`（构造请求与解析参数）。这是 HTTP 与 JSON 库，不是 Agent 框架，也没有使用厂商 SDK。同步接口下，HTTP 库内部的运行时细节由库管理。[reqwest blocking 文档](https://docs.rs/reqwest/0.13.5/reqwest/blocking/)。
+
+### 按这个顺序看
+
+1. `DeepSeekLlm` 的字段：客户端、端点、密钥、模型名。
+2. `from_env` 和 `new`：读取配置，连接官方端点，默认请求总超时 60 秒、连接超时最多 10 秒，不跟随重定向。
+3. `request_body`：将本地历史变成 JSON，并附上加法工具说明。
+4. `impl LanguageModel for DeepSeekLlm` 的 `chat`：发送 POST、检查状态、解析响应。
+5. `parse_reply`：将服务端数据转回 `ModelReply`，交给现成的 Agent 循环。
+6. `examples/deepseek.rs`：创建真实模型并交给同一个 `Agent`。
+
+### 本地数据和协议数据的对应
+
+| 项目内数据 | 发给 API 的表达 |
+| --- | --- |
+| 用户 `Message` | `role: user` 和文本 |
+| `ModelReply::Text` | `role: assistant` 和文本 |
+| `ModelReply::ToolCall` | `assistant` 消息的 `tool_calls`，保留 ID 和名称 |
+| `ToolResult` | `role: tool`，`tool_call_id` 对应原请求，内容是结果或错误的 JSON 字符串 |
+
+本地加法参数仍是 `Vec<i64>`，对外定义为有 `a`、`b` 两个整数字段的对象。请求中的工具说明告诉模型应如何生成参数；服务端的 `function.arguments` 本身是字符串，需再次解析 JSON 才能得到整数。参数缺失、非整数、超出 i64 范围或多余字段都会返回适配器错误，该轮不执行工具。
+
+当前模型参数关闭思考和流式输出；正常结束的文本和工具请求分别映射为两个枚举变体。空回复、截断回复、无效 JSON、多调用响应均返回错误。工具执行失败则仍按第四步的方式写回历史，模型可以继续回应。
+
+### 配置与手动运行
+
+在自己的终端中设置两个环境变量：
+
+```sh
+export DEEPSEEK_API_KEY='替换为你自己的 API Key'
+export DEEPSEEK_MODEL='deepseek-flash'
+cargo run --example deepseek -- "请调用加法工具计算 17 + 26"
+```
+
+模型名取自本次核对的官方非思考工具调用示例，若账号可用模型变化，以官方可用列表为准。`.env.example` 仅提供配置项说明，程序不会自动加载 `.env`。不要将真实密钥写入版本库。
+
+示例会先打印本次历史，再显示最终回答；失败时打印错误并以非零状态退出。默认 `cargo run` 继续使用假模型。此处只是提供手动运行方式，5.2 并未实际发送真实请求。
+
+### 测试与验收结果
+
+新增测试全部位于独立 crate 的 `tests/deepseek.rs`，使用本机随机端口上的模拟 HTTP 服务，测试真实客户端收发过程，不访问 DeepSeek，也不读取真实密钥。
+
+测试覆盖：请求路径、认证头和工具说明；两轮请求中的调用 ID、参数及实际工具结果；直接文本；省略或置空 `tool_calls`；工具失败回传；无效参数；多调用拒绝；无效和截断响应；HTTP 错误不回显响应正文；请求超时；空历史及无效配置。
+
+5.2 新增 12 个测试，加上原有 6 个，共 18 个离线测试。编译、测试、默认演示与格式检查通过。示例的缺少参数和缺少配置路径也通过手动运行验证。
+
+下一步 5.3 再使用真实密钥验证模型确实发起工具请求，并在收到实际结果后回答；当前离线通过不能替代这项验收。

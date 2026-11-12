@@ -1,9 +1,10 @@
 //! 模型调用入口。学习路线第 2 步、第 5 步。
 //!
-//! TODO: 核心循环跑通后，接入一个真实模型的 HTTP API。
-//!
 //! 输入：对话历史，以及后续加入的工具描述。
 //! 输出：模型回复（普通文本或工具调用），或调用错误。
+
+pub mod deepseek;
+pub use deepseek::DeepSeekLlm;
 
 use crate::message::{HistoryEntry, ModelReply};
 

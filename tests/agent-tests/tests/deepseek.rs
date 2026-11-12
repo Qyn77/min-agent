@@ -1,0 +1,346 @@
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpListener,
+    thread,
+    time::{Duration, Instant},
+};
+
+use codex_rust::{
+    agent::Agent,
+    llm::{DeepSeekLlm, LanguageModel},
+    message::{HistoryEntry, Message, ModelReply, Role},
+};
+use serde_json::{Value, json};
+
+// 本地服务替代 DeepSeek，不需要密钥，不访问公网。
+fn server(
+    replies: Vec<(u16, String)>,
+    delay: Duration,
+) -> (String, thread::JoinHandle<Vec<Value>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/chat/completions", listener.local_addr().unwrap());
+    listener.set_nonblocking(true).unwrap();
+    let handle = thread::spawn(move || {
+        let mut requests = Vec::new();
+        for (status, body) in replies {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline, "未收到本地测试请求");
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("本地服务失败：{error}"),
+                }
+            };
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line, "POST /chat/completions HTTP/1.1\r\n");
+            let mut length = 0;
+            let mut authenticated = false;
+            loop {
+                line.clear();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                let (name, value) = line.split_once(':').unwrap();
+                if name.eq_ignore_ascii_case("content-length") {
+                    length = value.trim().parse().unwrap();
+                }
+                if name.eq_ignore_ascii_case("authorization") {
+                    authenticated = value.trim() == "Bearer test-only-key";
+                }
+            }
+            assert!(authenticated);
+            let mut bytes = vec![0; length];
+            reader.read_exact(&mut bytes).unwrap();
+            requests.push(serde_json::from_slice(&bytes).unwrap());
+            drop(reader);
+            thread::sleep(delay);
+            // 超时用例中客户端可能已断开。
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+        requests
+    });
+    (endpoint, handle)
+}
+
+fn client(endpoint: &str) -> DeepSeekLlm {
+    DeepSeekLlm::with_endpoint(
+        "test-only-key".into(),
+        "test-model".into(),
+        endpoint,
+        Duration::from_secs(2),
+    )
+    .unwrap()
+}
+
+fn history() -> Vec<HistoryEntry> {
+    vec![HistoryEntry::Message(Message {
+        role: Role::User,
+        content: "计算 17 + 26".into(),
+    })]
+}
+
+fn reply(content: Value, calls: Value, finish: &str) -> String {
+    json!({"choices":[{"finish_reason":finish,"message":{
+        "role":"assistant", "content":content, "tool_calls":calls,
+    }}]})
+    .to_string()
+}
+
+fn call(arguments: &str) -> Value {
+    json!({"id":"remote_call", "type":"function", "function":{
+        "name":"add", "arguments":arguments,
+    }})
+}
+
+#[test]
+fn real_http_adapter_round_trips_tool_request_and_result() {
+    let (endpoint, server) = server(
+        vec![
+            (
+                200,
+                reply(
+                    Value::Null,
+                    json!([call(r#"{"a":17,"b":26}"#)]),
+                    "tool_calls",
+                ),
+            ),
+            (200, reply(json!("结果是 43"), json!([]), "stop")),
+        ],
+        Duration::ZERO,
+    );
+    let mut agent = Agent::new(client(&endpoint), 3);
+    assert_eq!(agent.run("计算 17 + 26".into()), Ok("结果是 43".into()));
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0]["model"], "test-model");
+    assert_eq!(requests[0]["stream"], false);
+    assert_eq!(requests[0]["thinking"]["type"], "disabled");
+    assert_eq!(
+        requests[0]["messages"],
+        json!([{"role":"user","content":"计算 17 + 26"}])
+    );
+    assert_eq!(requests[0]["tools"][0]["function"]["name"], "add");
+    assert_eq!(
+        requests[0]["tools"][0]["function"]["parameters"]["required"],
+        json!(["a", "b"])
+    );
+    let messages = requests[1]["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[1]["tool_calls"][0]["id"], "remote_call");
+    let args: Value = serde_json::from_str(
+        messages[1]["tool_calls"][0]["function"]["arguments"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(args, json!({"a":17,"b":26}));
+    assert_eq!(messages[2]["role"], "tool");
+    assert_eq!(messages[2]["tool_call_id"], "remote_call");
+    assert_eq!(
+        serde_json::from_str::<Value>(messages[2]["content"].as_str().unwrap()).unwrap(),
+        json!({"result":43})
+    );
+}
+
+#[test]
+fn adapter_returns_plain_text_without_executing_a_tool() {
+    let (endpoint, server) = server(
+        vec![(200, reply(json!("你好"), json!([]), "stop"))],
+        Duration::ZERO,
+    );
+    let mut agent = Agent::new(client(&endpoint), 1);
+    assert_eq!(agent.run("你好".into()), Ok("你好".into()));
+    assert_eq!(agent.history().len(), 2);
+    server.join().unwrap();
+}
+
+#[test]
+fn plain_text_accepts_absent_or_null_tool_calls() {
+    for message in [
+        json!({"role":"assistant", "content":"你好"}),
+        json!({"role":"assistant", "content":"你好", "tool_calls":null}),
+    ] {
+        let body = json!({"choices":[{"finish_reason":"stop", "message":message}]}).to_string();
+        let (endpoint, server) = server(vec![(200, body)], Duration::ZERO);
+        assert!(
+            matches!(client(&endpoint).chat(&history()), Ok(ModelReply::Text(text)) if text == "你好")
+        );
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn tool_failure_is_sent_back_with_the_same_call_id() {
+    let (endpoint, server) = server(
+        vec![
+            (
+                200,
+                reply(
+                    Value::Null,
+                    json!([call(r#"{"a":9223372036854775807,"b":1}"#)]),
+                    "tool_calls",
+                ),
+            ),
+            (200, reply(json!("结果超出范围"), json!([]), "stop")),
+        ],
+        Duration::ZERO,
+    );
+    let mut agent = Agent::new(client(&endpoint), 2);
+    assert_eq!(
+        agent.run("计算最大整数加一".into()),
+        Ok("结果超出范围".into())
+    );
+    let requests = server.join().unwrap();
+    let result = &requests[1]["messages"][2];
+    assert_eq!(result["tool_call_id"], "remote_call");
+    assert_eq!(
+        serde_json::from_str::<Value>(result["content"].as_str().unwrap()).unwrap(),
+        json!({"error":"整数溢出"})
+    );
+}
+
+#[test]
+fn invalid_parameters_are_errors_and_never_executed() {
+    for args in [
+        "not-json",
+        r#"{"a":1}"#,
+        r#"{"a":"1","b":2}"#,
+        r#"{"a":1.5,"b":2}"#,
+        r#"{"a":9223372036854775808,"b":2}"#,
+        r#"{"a":1,"b":2,"extra":3}"#,
+    ] {
+        let (endpoint, server) = server(
+            vec![(200, reply(Value::Null, json!([call(args)]), "tool_calls"))],
+            Duration::ZERO,
+        );
+        let mut agent = Agent::new(client(&endpoint), 2);
+        assert!(agent.run("计算".into()).unwrap_err().contains("工具参数"));
+        assert_eq!(agent.history().len(), 1);
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn multiple_calls_are_rejected_without_partial_execution() {
+    let (endpoint, server) = server(
+        vec![(
+            200,
+            reply(
+                Value::Null,
+                json!([call(r#"{"a":1,"b":2}"#), call(r#"{"a":3,"b":4}"#)]),
+                "tool_calls",
+            ),
+        )],
+        Duration::ZERO,
+    );
+    let mut agent = Agent::new(client(&endpoint), 2);
+    assert!(agent.run("计算".into()).unwrap_err().contains("仅支持一个"));
+    assert_eq!(agent.history().len(), 1);
+    server.join().unwrap();
+}
+
+#[test]
+fn malformed_or_incomplete_responses_are_not_final_answers() {
+    let cases = [
+        "not-json".into(),
+        json!({"choices":[]}).to_string(),
+        reply(Value::Null, json!([]), "stop"),
+        reply(json!("截断文本"), json!([]), "length"),
+        reply(json!(""), json!([]), "stop"),
+        reply(Value::Null, json!([]), "tool_calls"),
+    ];
+    for body in cases {
+        let (endpoint, server) = server(vec![(200, body)], Duration::ZERO);
+        assert!(client(&endpoint).chat(&history()).is_err());
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn http_error_does_not_expose_server_body_or_key() {
+    let (endpoint, server) = server(
+        vec![(401, "test-only-key secret server body".into())],
+        Duration::ZERO,
+    );
+    assert_eq!(
+        client(&endpoint).chat(&history()).unwrap_err(),
+        "DeepSeek HTTP 错误：401"
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn request_timeout_is_reported() {
+    let (endpoint, server) = server(
+        vec![(200, reply(json!("迟到的回复"), json!([]), "stop"))],
+        Duration::from_millis(200),
+    );
+    let mut model = DeepSeekLlm::with_endpoint(
+        "test-only-key".into(),
+        "test-model".into(),
+        &endpoint,
+        Duration::from_millis(50),
+    )
+    .unwrap();
+    assert_eq!(model.chat(&history()).unwrap_err(), "DeepSeek 请求超时");
+    server.join().unwrap();
+}
+
+#[test]
+fn empty_history_is_rejected_before_network_access() {
+    assert_eq!(
+        client("http://127.0.0.1:1/chat/completions")
+            .chat(&[])
+            .unwrap_err(),
+        "对话历史不能为空"
+    );
+}
+
+#[test]
+fn invalid_configuration_is_rejected() {
+    assert!(DeepSeekLlm::new("".into(), "model".into()).is_err());
+    assert!(DeepSeekLlm::new("key".into(), " ".into()).is_err());
+    assert!(DeepSeekLlm::new("key\ninvalid".into(), "model".into()).is_err());
+    assert!(
+        DeepSeekLlm::with_endpoint(
+            "key".into(),
+            "model".into(),
+            "http://example.com",
+            Duration::from_secs(1)
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn valid_single_call_preserves_id_name_and_arguments() {
+    let (endpoint, server) = server(
+        vec![(
+            200,
+            reply(
+                Value::Null,
+                json!([call(r#"{"a":-2,"b":3}"#)]),
+                "tool_calls",
+            ),
+        )],
+        Duration::ZERO,
+    );
+    assert!(
+        matches!(client(&endpoint).chat(&history()), Ok(ModelReply::ToolCall(call))
+        if call.id == "remote_call" && call.name == "add" && call.args == vec![-2, 3])
+    );
+    server.join().unwrap();
+}
