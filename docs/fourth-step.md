@@ -1,6 +1,8 @@
 # 第 4 步：连接模型与工具
 
-前置条件：完成 [第 3 步](third-step.md)。当前状态：4.1 已实现并验收，4.2 尚未开始。
+前置条件：完成 [第 3 步](third-step.md)。当前状态：4.1～4.3 已实现并验收。
+
+当前阅读入口：先读 **4.2：保存完整对话历史**，再读本文末尾的 **4.3：Agent 循环**。
 
 前三步已经分别有消息、假模型和工具。本阶段将它们连接成“模型提出调用 → 程序执行 → 记录结果 → 再调模型”的循环。先从表达模型回复开始，每次只实现一小节。
 
@@ -94,9 +96,149 @@ match llm.chat() {
 
 阅读代码时重点对照：`Result` 区分模型调用成功与失败；成功以后，`ModelReply` 再区分文本和工具请求。这是两层不同的选择。
 
-## 后续小节
+## 4.2：保存完整对话历史
 
-- 4.2：表示包含工具请求和工具结果的对话历史，并让模型入口接收历史。
-- 4.3：实现 Agent 循环，自动执行工具、写回结果、继续调用模型，并设置轮数上限。
+这一小节改 `message.rs`、`llm.rs`、`main.rs`，暂不写 `agent.rs`。目标是手动走通一次完整交互并记录历史；4.3 再把重复流程收进 Agent 循环。
 
-这些小节开始前再补具体教程，现在先完成 4.1。
+### 任务一：让历史容纳三种记录
+
+现有的 `Vec<Message>` 只能保存角色和文本。在 `message.rs` 新增公开枚举 `HistoryEntry`，派生 `Debug`，包含：
+
+| 变体 | 携带的数据 | 用途 |
+| --- | --- | --- |
+| `Message` | `Message` | 用户消息或普通文本消息 |
+| `ModelReply` | `ModelReply` | 模型返回的文字或工具请求 |
+| `ToolResult` | `ToolResult` | 工具执行结果及对应 ID |
+
+沿用 4.1 携带数据的枚举写法即可。三种数据装入同一个枚举后，就能用 `Vec<HistoryEntry>` 按顺序存放。已有类型全部保留；其中 `Message` 保留早期文本演示，新的模型回复统一记录到 `ModelReply` 变体。
+
+### 任务二：让模型入口接收历史
+
+把 `FakeLlm::chat` 的签名改为：
+
+```rust,ignore
+pub fn chat(&mut self, _history: &[HistoryEntry]) -> Result<ModelReply, String>
+```
+
+记得引入 `HistoryEntry`。返回预设回复的函数体保持原样。所有调用位置都要补上传入的历史，例如 `llm.chat(&history)`；这个 `history` 必须是 `Vec<HistoryEntry>`。
+
+`&[HistoryEntry]` 只借用历史用于读取，不会把列表从调用方拿走。参数名以 `_` 开头，是明确表示假模型暂时不读取它，避免未使用参数警告。真实模型接入时才会把历史发送到 API。
+
+### 任务三：手动完成一次交互
+
+第一步的旧 `history: Vec<Message>` 示例可以改名为 `text_history` 并保留。在假模型演示处，另建可变的 `history: Vec<HistoryEntry>`，按下面的顺序操作，替换 4.1 原来的三次打印循环：
+
+1. 放入一条用户消息「计算 2 + 3」，使用 `HistoryEntry::Message(...)` 包装。
+2. 沿用 4.1 的两条假模型预设：`call_demo` 的加法请求，以及文本「计算结果是 5」。
+3. 第一次调用 `llm.chat(&history)`，通过 `match` 取得 `ModelReply::ToolCall(call)`。
+4. 执行该工具，并依次向历史追加模型的工具请求、工具执行结果。
+5. 第二次调用 `llm.chat(&history)`，取得文本回答，追加到历史。
+6. 打印完整历史，最后第三次调用模型确认耗尽错误；错误不作为成功的模型回复追加到历史。
+
+每次调用都处理 `Err`；预期工具请求时意外得到文本，或预期文本时意外得到工具请求，也要打印明确提示。匹配与类型之间的写法，可参考 4.1 的示例。
+
+### 保存请求再执行，怎么处理所有权？
+
+`execute_call` 会取得 `ToolCall` 的所有权，但我们还需要把原始请求放进历史。本小节可以给 `ToolCall` 添加 `Clone` 派生：
+
+```rust,ignore
+#[derive(Debug, Clone)]
+```
+
+然后用下面的顺序连接已有函数：
+
+```rust,ignore
+let result = execute_call(call.clone());
+history.push(HistoryEntry::ModelReply(ModelReply::ToolCall(call)));
+history.push(HistoryEntry::ToolResult(result));
+```
+
+这次复制是有明确用途的：原请求进入历史，复制品交给执行函数。`String` 和 `Vec<i64>` 都能被复制，所以 `ToolCall` 可以派生 `Clone`；目前无需给所有类型添加 `Clone`。历史中仍先记录请求，再记录结果，虽然执行函数已提前计算出结果。
+
+### 验收
+
+最终历史恰好四条，顺序为：
+
+```text
+用户消息：计算 2 + 3
+模型工具请求：call_demo / add / [2, 3]
+工具结果：call_demo / Ok(5)
+模型文本回答：计算结果是 5
+```
+
+工具结果必须来自实际的 `execute_call`，不能手写 `Ok(5)`。两次模型调用分别接收到长度为 1、3 的历史；可在调用前临时打印 `history.len()` 观察。第三次调用应接收到四条历史并返回耗尽错误，历史仍为四条。
+
+注意：即使传入了真实工具结果，`FakeLlm` 仍按预设返回文本，不会理解历史。这个步骤验证数据流和记录顺序，尚未验证真实模型推理。
+
+运行 `cargo fmt`、`cargo check`、`cargo run`、`cargo fmt --check`，确保第三步的手动工具验证仍正常。完成后验收、补文档、单独提交，建议提交信息为「记录完整工具交互历史并传入模型接口」。
+
+## 4.3：Agent 循环
+
+应学习者要求，助手完成了 4.2 和 4.3 的实现。4.2 描述的手动流程已经收进 `src/agent.rs`，`main.rs` 直接调用 Agent；模型耗尽等错误路径放在测试里验证，不再由主程序额外消耗一次回复。
+
+### 从哪里看代码
+
+1. `message.rs`：`HistoryEntry` 把普通消息、模型回复和工具结果放进统一的历史类型；`ToolCall` 派生 `Clone`，供执行和记录共用请求数据。
+2. `llm.rs`：`chat(&mut self, _history: &[HistoryEntry])` 接收历史，但假模型仍仅按顺序消耗预设回复。
+3. `agent.rs`：先读 `Agent` 的三个字段，再读 `new`、`history`，最后读 `run`。测试独立放在 `tests/agent-tests/tests/agent.rs`，可以第二遍再看。
+4. `main.rs`：找到 `Agent::new(...)`，看如何传入模型及轮数上限，随后调用 `run` 并逐项展示完整历史。旧的消息演示、手动工具验证仍保留。
+
+### Agent 保存什么
+
+| 私有字段 | 类型 | 用途 |
+| --- | --- | --- |
+| `model` | `FakeLlm` | 当前模型及剩余预设回复 |
+| `history` | `Vec<HistoryEntry>` | 当前实例积累的对话历史 |
+| `max_rounds` | `usize` | 每次 `run` 最多调用模型的次数 |
+
+`new(model, max_rounds)` 创建实例，`history(&self)` 返回只读切片，让调用方检查记录。当前实例会保留历史；多轮真实聊天、失败恢复和重试策略仍留给后续步骤。
+
+### run 做什么
+
+入口为 `run(&mut self, input: String) -> Result<String, String>`：
+
+```text
+轮数为 0 → 返回配置错误，不修改历史
+追加用户消息
+在轮数上限内重复：
+    把当前历史交给模型
+    模型失败 → 返回错误
+    模型给文本 → 记录回答并返回
+    模型请求工具 → 执行，依次记录请求和结果，继续下一轮
+轮数耗尽 → 返回错误，保留已有历史
+```
+
+一轮等于一次模型调用，所以“一次工具请求 + 一次最终回答”需要两轮。即使最后一轮请求工具，也会执行并记录结果，然后返回轮数上限错误，不再调用模型。
+
+`let reply = self.model.chat(&self.history)?;` 中的 `?` 表示：成功时取出 `ModelReply`；失败时立即将错误交给 `run` 的调用方。工具失败则不同：它保存在 `ToolResult.outcome` 中写回历史，允许模型下一轮提出修正或说明错误。
+
+代码中两处复制都有具体用途：`call.clone()` 让请求能同时用于执行和历史记录；`text.clone()` 让回答同时保存在历史里并返回给调用方。没有给整段历史添加复制操作。
+
+### 完成与验收记录
+
+`cargo run` 实际显示：
+
+```text
+Agent 最终回答：计算结果是 5
+完整对话历史：
+User：计算 2 + 3
+模型请求工具：ID=call_demo，名称=add，参数=[2, 3]
+工具结果：ID=call_demo，Ok(5)
+模型回答：计算结果是 5
+```
+
+这里的 `Ok(5)` 来自实际加法工具；最终文本仍来自预设假模型，没有真实模型理解或网络调用。
+
+`cargo check`、`cargo run`、`cargo fmt --check` 通过，编译无警告。`cargo test` 的 5 个测试全部通过，覆盖：完整记录顺序及 ID、工具失败后继续取得回复、轮数耗尽不消费下一条回复、模型失败立即退出、零轮数不修改历史。
+
+建议动手观察：把 `main.rs` 中 Agent 的轮数上限从 `3` 改为 `1` 后运行，应该得到轮数上限错误，历史中已有工具结果但没有最终回答。观察完改回原值。
+
+第四步完成。下一步接真实模型 API，将历史和工具说明真正发给模型，并解析模型提出的调用。
+
+## 测试目录调整
+
+按学习者要求，5 个 Agent 测试已迁至独立 crate `tests/agent-tests`。主项目新增 `src/lib.rs` 作为公共入口，主程序和测试均引用同一份实现，`agent.rs` 中不再混放测试。
+
+测试只使用公开接口；轮数上限用例先确认本轮停止，再通过下一次 `run` 验证预设回复没有被提前消费，不再访问私有 `model` 字段。
+
+迁移后已通过 `cargo check --workspace --all-targets`、`cargo test --workspace`（5 个测试）、`cargo run` 和 `cargo fmt --all --check`。单独运行测试 crate 可使用 `cargo test -p codex-rust-tests`。

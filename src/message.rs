@@ -1,7 +1,4 @@
-//! 对话中的数据结构。学习路线第 1 步。
-//!
-//! TODO: 定义 Role 和 Message，先支持用户、助手的文本消息。
-//! TODO: 接入工具时，再增加 ToolCall、工具结果和调用 ID。
+//! 消息、模型回复、工具调用和完整对话历史。
 //!
 //! 这里仅描述数据，不发送 HTTP 请求，也不执行工具。
 
@@ -17,7 +14,7 @@ pub struct Message {
     pub content: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ToolCall {
     pub id: String,
     pub name: String,
@@ -34,4 +31,11 @@ pub struct ToolResult {
 pub enum ModelReply {
     Text(String),
     ToolCall(ToolCall),
+}
+
+#[derive(Debug)]
+pub enum HistoryEntry {
+    Message(Message),
+    ModelReply(ModelReply),
+    ToolResult(ToolResult),
 }

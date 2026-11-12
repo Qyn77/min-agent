@@ -5,3 +5,10 @@ version = 4
 [[package]]
 name = "codex-rust"
 version = "0.1.0"
+
+[[package]]
+name = "codex-rust-tests"
+version = "0.1.0"
+dependencies = [
+ "codex-rust",
+]

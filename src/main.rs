@@ -1,11 +1,7 @@
-mod agent;
-mod llm;
-mod message;
-mod tools;
-
-use llm::FakeLlm;
-use message::{Message, ModelReply, Role, ToolCall};
-use tools::{execute, execute_call};
+use codex_rust::agent::Agent;
+use codex_rust::llm::FakeLlm;
+use codex_rust::message::{HistoryEntry, Message, ModelReply, Role, ToolCall};
+use codex_rust::tools::{execute, execute_call};
 fn main() {
     println!("Rust Agent 学习演示：消息、模型回复和工具执行。");
     let history: Vec<Message> = vec![
@@ -29,15 +25,25 @@ fn main() {
         ModelReply::Text(String::from("计算结果是 5")),
     ];
 
-    let mut llm = FakeLlm::new(responses);
-    for _ in 0..3 {
-        match llm.chat() {
-            Ok(ModelReply::Text(text)) => println!("模型文本回复：{}", text),
-            Ok(ModelReply::ToolCall(call)) => println!(
+    let mut agent = Agent::new(FakeLlm::new(responses), 3);
+    match agent.run(String::from("计算 2 + 3")) {
+        Ok(answer) => println!("Agent 最终回答：{}", answer),
+        Err(error) => println!("Agent 错误：{}", error),
+    }
+    println!("完整对话历史：");
+    for entry in agent.history() {
+        match entry {
+            HistoryEntry::Message(message) => {
+                println!("{:?}：{}", message.role, message.content)
+            }
+            HistoryEntry::ModelReply(ModelReply::Text(text)) => println!("模型回答：{}", text),
+            HistoryEntry::ModelReply(ModelReply::ToolCall(call)) => println!(
                 "模型请求工具：ID={}，名称={}，参数={:?}",
                 call.id, call.name, call.args
             ),
-            Err(error) => println!("模型错误：{}", error),
+            HistoryEntry::ToolResult(result) => {
+                println!("工具结果：ID={}，{:?}", result.call_id, result.outcome)
+            }
         }
     }
 

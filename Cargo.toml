@@ -5,3 +5,8 @@ edition = "2024"
 publish = false
 
 [dependencies]
+
+[workspace]
+members = ["tests/agent-tests"]
+default-members = [".", "tests/agent-tests"]
+resolver = "3"
