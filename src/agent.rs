@@ -23,6 +23,13 @@ impl<M: LanguageModel> Agent<M> {
         &self.history
     }
 
+    pub fn restore_history(&mut self, history: Vec<HistoryEntry>) -> Result<(), String> {
+        // 校验成功后才替换，失败时保留当前会话。
+        crate::session::validate_history(&history)?;
+        self.history = history;
+        Ok(())
+    }
+
     pub fn run(&mut self, input: String) -> Result<String, String> {
         if self.max_rounds == 0 {
             return Err("最大轮数必须大于 0".to_string());

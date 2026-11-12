@@ -20,13 +20,15 @@ codex-rust/
 │   ├── sixth-step.md  # 第 6 步：终端多轮聊天
 │   ├── seventh-step.md # 第 7 步：系统提示词管理
 │   ├── eighth-step.md  # 第 8 步：工具注册与选择
-│   └── ninth-step.md   # 第 9 步：同一回复中的多个工具调用
+│   ├── ninth-step.md   # 第 9 步：同一回复中的多个工具调用
+│   └── tenth-step.md   # 第 10 步：保存和恢复会话
 └── src/
     ├── lib.rs       # 公共模块入口，供主程序和测试 crate 使用
     ├── config.rs    # 启动时加载可选的 .env
     ├── main.rs      # 程序入口：读取输入、创建 Agent、打印结果
     ├── message.rs   # 消息、角色、工具调用等数据类型
     ├── prompts.rs   # 系统提示词及模型配置标识
+    ├── session.rs   # 带版本的本地 JSON 会话存档和完整性校验
     ├── llm.rs       # 模型接口和假模型
     ├── llm/deepseek.rs # DeepSeek HTTP 适配器
     ├── tools.rs     # 工具描述、参数检查和执行
@@ -43,6 +45,7 @@ tests/agent-tests/
     ├── agent.rs           # Agent 行为测试
     ├── deepseek.rs        # 本地模拟服务验证 HTTP 协议
     ├── tools.rs           # 工具注册、减法和参数边界验证
+    ├── session.rs         # 会话文件往返、恢复和损坏存档验证
     └── model_interface.rs # 替换模型及历史传递验证
 ```
 
@@ -61,6 +64,7 @@ tests/agent-tests/
 | 7 | `prompts.rs`、`llm/deepseek.rs` | 集中管理行为提示词，放在请求最前面 | 问候自然、身份按配置回答、工具调用和清空仍正常 | 字符串常量、格式化、请求消息顺序 |
 | 8 | `tools.rs`、`llm/deepseek.rs` | 统一注册工具说明与执行函数，增加减法 | 模型按问题选择 add 或 subtract | 函数指针、查找、共享参数类型 |
 | 9 | `message.rs`、`agent.rs`、`llm/deepseek.rs` | 一条模型回复携带多个工具请求，逐个执行并关联结果 | 一次提出加法和减法，返回两个结果后汇总回答 | Vec、整批校验、Result 收集、调用 ID |
+| 10 | `session.rs`、`message.rs`、`main.rs` | 保存和恢复完整对话历史 | 退出程序后加载存档，仍能继续先前对话 | Serialize、Deserialize、文件读写、消息完整性 |
 
 每一步先完成一个可运行的小闭环，再进入下一步。测试集中写在 `tests/agent-tests/tests/`，通过公开接口验证行为，方便阅读实现时专注业务流程。
 
@@ -75,6 +79,7 @@ tests/agent-tests/
 - [第 7 步：系统提示词管理](docs/seventh-step.md)：已实现并验收，20 个离线测试通过，真实问候、身份和工具调用已验证。
 - [第 8 步：工具注册与选择](docs/eighth-step.md)：已实现并验收，26 个离线测试通过，真实模型正确选择加法和减法。
 - [第 9 步：多个工具调用](docs/ninth-step.md)：已实现并验收，31 个离线测试通过，真实模型一次提出两个请求并正确汇总。
+- [第 10 步：会话保存与恢复](docs/tenth-step.md)：已实现并验收，41 个离线测试通过，真实重启后恢复上下文已验证。
 
 每一步都按「阅读教程 → 手写代码 → 验收 → 同步文档 → 提交 commit」推进。每次提交包含本步实现及相关文档，方便开源读者沿提交历史复现学习过程。教程保留题目和验收要求，完成后补充结果与关键知识点；README 的进度与实际代码保持一致。
 
@@ -110,7 +115,9 @@ cargo test --workspace
 
 只执行独立测试 crate：`cargo test -p codex-rust-tests`。workspace 已设置默认成员，在根目录运行 `cargo test` 也会包含它。
 
-将 `.env.example` 复制为 `.env` 并填写密钥、模型名后，直接 `cargo run` 进入真实 DeepSeek 多轮聊天。主程序和真实模型示例启动时通过 `dotenvy` 从当前目录或父目录查找 `.env`，已有环境变量优先；没有文件时也可直接使用环境变量，格式错误会明确报告。同一个 Agent 保留当前进程中的历史，支持跳过空行、`/clear` 开始新会话、`/exit` 和 EOF 退出；模型或工具链路请求失败时报告错误并结束会话。`/clear` 在本地替换 Agent，不发送模型请求。
+将 `.env.example` 复制为 `.env` 并填写密钥、模型名后，直接 `cargo run` 进入真实 DeepSeek 多轮聊天。主程序和真实模型示例启动时通过 `dotenvy` 从当前目录或父目录查找 `.env`，已有环境变量优先；没有文件时也可直接使用环境变量，格式错误会明确报告。同一个 Agent 保留当前进程中的历史，支持跳过空行、`/clear` 开始新会话、`/save` 保存、`/load` 恢复、`/exit` 和 EOF 退出；模型或工具链路请求失败时报告错误并结束会话。这些本地命令不会发送模型请求。
+
+`/save` 写入并覆盖当前目录的 `.sessions/current.json`，`/load` 校验后替换当前历史。不会自动保存或自动加载会话，`/clear` 不删除磁盘存档，恢复失败不改变当前会话。存档是明文历史，不包含模型配置及密钥；对话中实际出现的内容会保存。`.sessions/` 已被 Git 忽略。
 
 不需要密钥的旧演示通过 `cargo run --example offline` 运行。项目使用 `reqwest` 发送 HTTP、`serde` 和 `serde_json` 处理协议数据，Agent 循环由项目自己实现。
 
