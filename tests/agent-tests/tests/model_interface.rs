@@ -1,0 +1,49 @@
+use codex_rust::agent::Agent;
+use codex_rust::llm::LanguageModel;
+use codex_rust::message::{HistoryEntry, ModelReply, ToolCall};
+
+// 第二种模型实现：检查收到的历史，并根据实际工具结果生成回答。
+struct HistoryCheckingModel {
+    calls: usize,
+}
+
+impl LanguageModel for HistoryCheckingModel {
+    fn chat(&mut self, history: &[HistoryEntry]) -> Result<ModelReply, String> {
+        self.calls += 1;
+        match self.calls {
+            1 => {
+                assert_eq!(history.len(), 1);
+                assert!(matches!(&history[0], HistoryEntry::Message(message)
+                    if message.content == "计算 4 + 5"));
+                Ok(ModelReply::ToolCall(ToolCall {
+                    id: "interface_call".into(),
+                    name: "add".into(),
+                    args: vec![4, 5],
+                }))
+            }
+            2 => {
+                assert_eq!(history.len(), 3);
+                assert!(
+                    matches!(&history[1], HistoryEntry::ModelReply(ModelReply::ToolCall(call))
+                    if call.id == "interface_call")
+                );
+                match &history[2] {
+                    HistoryEntry::ToolResult(result) => {
+                        assert_eq!(result.call_id, "interface_call");
+                        let value = result.outcome.as_ref().map_err(|error| error.clone())?;
+                        Ok(ModelReply::Text(format!("工具算得 {value}")))
+                    }
+                    _ => Err("未收到工具结果".into()),
+                }
+            }
+            _ => Err("最终回答后不应再次调用模型".into()),
+        }
+    }
+}
+
+#[test]
+fn agent_accepts_another_model_and_passes_updated_history() {
+    let mut agent = Agent::new(HistoryCheckingModel { calls: 0 }, 3);
+    assert_eq!(agent.run("计算 4 + 5".into()), Ok("工具算得 9".into()));
+    assert_eq!(agent.history().len(), 4);
+}

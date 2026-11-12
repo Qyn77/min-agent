@@ -1,17 +1,17 @@
 //! 保存对话历史，重复调用模型并执行工具，直到得到文本回答。
 
-use crate::llm::FakeLlm;
+use crate::llm::LanguageModel;
 use crate::message::{HistoryEntry, Message, ModelReply, Role};
 use crate::tools::execute_call;
 
-pub struct Agent {
-    model: FakeLlm,
+pub struct Agent<M: LanguageModel> {
+    model: M,
     history: Vec<HistoryEntry>,
     max_rounds: usize,
 }
 
-impl Agent {
-    pub fn new(model: FakeLlm, max_rounds: usize) -> Self {
+impl<M: LanguageModel> Agent<M> {
+    pub fn new(model: M, max_rounds: usize) -> Self {
         Self {
             model,
             history: Vec::new(),

@@ -15,7 +15,8 @@ codex-rust/
 │   ├── first-step.md  # 第 1 步：消息类型
 │   ├── second-step.md # 第 2 步：假模型
 │   ├── third-step.md  # 第 3 步：工具（分小节实现）
-│   └── fourth-step.md # 第 4 步：模型回复与 Agent 循环
+│   ├── fourth-step.md # 第 4 步：模型回复与 Agent 循环
+│   └── fifth-step.md  # 第 5 步：DeepSeek 官方 API
 └── src/
     ├── lib.rs       # 公共模块入口，供主程序和测试 crate 使用
     ├── main.rs      # 程序入口：读取输入、创建 Agent、打印结果
@@ -31,7 +32,9 @@ codex-rust/
 tests/agent-tests/
 ├── Cargo.toml       # 测试 package，仅在开发依赖中引用主项目
 ├── src/lib.rs       # 测试 crate 入口
-└── tests/agent.rs   # Agent 行为测试
+└── tests/
+    ├── agent.rs           # Agent 行为测试
+    └── model_interface.rs # 替换模型及历史传递验证
 ```
 
 根目录 Cargo workspace 统一管理主项目和测试 crate。业务实现仍集中在根项目；`src/lib.rs` 使用 `pub mod` 公开模块，`main.rs` 和测试通过 `codex_rust::...` 使用它们。不提前添加配置层、数据库、长期记忆或 Web 服务。
@@ -55,7 +58,8 @@ tests/agent-tests/
 - [第 2 步：假模型](docs/second-step.md)：已验收，已验证顺序回复、耗尽错误，以及 `match` 的成功和错误分支。
 - [第 3 步：工具](docs/third-step.md)：3.1、3.2 已验收，工具调用与结果通过 ID 关联。
 - [第 4 步：Agent 循环](docs/fourth-step.md)：4.1～4.3 已实现并验收，5 个测试通过；下一步接入真实模型 API。
-- 第 5～6 步：按上面的路线逐步展开，开始每一步前补充对应教程。
+- [第 5 步：DeepSeek API](docs/fifth-step.md)：5.1 模型接口已实现并验收，6 个测试通过；下一小节接 HTTP。
+- 第 6 步：终端输入与多轮对话，开始前补充教程。
 
 每一步都按「阅读教程 → 手写代码 → 验收 → 同步文档 → 提交 commit」推进。每次提交包含本步实现及相关文档，方便开源读者沿提交历史复现学习过程。教程保留题目和验收要求，完成后补充结果与关键知识点；README 的进度与实际代码保持一致。
 
