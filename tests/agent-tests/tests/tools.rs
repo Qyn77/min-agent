@@ -1,4 +1,4 @@
-use codex_rust::{message::ToolCall, tools};
+use rust_mini_agent::{message::ToolCall, tools};
 use serde_json::json;
 
 #[test]

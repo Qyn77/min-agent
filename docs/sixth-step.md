@@ -18,7 +18,7 @@
 
 ### 改哪些文件
 
-1. 将当前 `src/main.rs` 的内容完整复制到新的 `examples/offline.rs`，保留前几步的演示。它已经通过 `codex_rust::...` 引用库，可以直接作为 example 使用。
+1. 将当前 `src/main.rs` 的内容完整复制到新的 `examples/offline.rs`，保留前几步的演示。它已经通过 `rust_mini_agent::...` 引用库，可以直接作为 example 使用。
 2. 将 `src/main.rs` 改为本节的终端输入程序。只处理输入输出，暂时不要创建模型或 Agent。
 
 完成后默认 `cargo run` 进入交互；旧演示通过 `cargo run --example offline` 运行。真实 DeepSeek 的两个现有 example 保持原样。

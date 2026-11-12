@@ -1,9 +1,9 @@
 use std::io::{self, Write};
 
-use codex_rust::{agent::Agent, events::AgentEvent, llm::DeepSeekLlm, session};
+use rust_mini_agent::{agent::Agent, events::AgentEvent, llm::DeepSeekLlm, session};
 
 fn run() -> Result<(), String> {
-    codex_rust::config::load_env()?;
+    rust_mini_agent::config::load_env()?;
     // Agent 在循环外创建，连续输入共用同一份对话历史。
     let mut agent = Agent::new(DeepSeekLlm::from_env()?, 5);
     println!("DeepSeek 终端聊天：/save 保存，/load 恢复，/clear 新会话，/exit 或 Ctrl-D 退出。");

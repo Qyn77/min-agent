@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use codex_rust::{
+use rust_mini_agent::{
     agent::Agent,
     llm::{DeepSeekLlm, LanguageModel},
     message::{HistoryEntry, Message, ModelReply, Role},

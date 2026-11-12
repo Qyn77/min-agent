@@ -1,9 +1,9 @@
 [package]
-name = "codex-rust-tests"
+name = "rust-mini-agent-tests"
 version = "0.1.0"
 edition = "2024"
 publish = false
 
 [dev-dependencies]
-codex-rust = { path = "../.." }
+rust-mini-agent = { path = "../.." }
 serde_json = "1"

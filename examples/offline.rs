@@ -1,7 +1,7 @@
-use codex_rust::agent::Agent;
-use codex_rust::llm::FakeLlm;
-use codex_rust::message::{HistoryEntry, Message, ModelReply, Role, ToolCall};
-use codex_rust::tools::{execute, execute_call};
+use rust_mini_agent::agent::Agent;
+use rust_mini_agent::llm::FakeLlm;
+use rust_mini_agent::message::{HistoryEntry, Message, ModelReply, Role, ToolCall};
+use rust_mini_agent::tools::{execute, execute_call};
 fn main() {
     println!("Rust Agent 学习演示：消息、模型回复和工具执行。");
     let history: Vec<Message> = vec![

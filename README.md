@@ -1,13 +1,15 @@
-# 从零手写一个 Rust Agent
+# Rust Mini Agent
 
-这是一个逐步手写的 Rust Agent 学习项目。当前已完成 Agent 循环和 DeepSeek HTTP 适配器，离线测试及真实服务的工具调用、直接回答验收均已通过。
+一个用 Rust 从零手写的最小 Agent 学习项目：直接调用模型 API，自行实现模型与工具之间的执行循环。通过逐步实现消息类型、工具调用、会话记忆和事件通知，学习 Agent 原理与 Rust 语法。
+
+当前已接入 DeepSeek 官方 API，支持终端多轮聊天、加减法工具、批量调用、会话保存恢复和工具执行显示；包含 11 步教程及独立测试 crate。
 
 最终目标：输入一句话 → 模型提出工具调用 → Rust 执行工具 → 把结果交回模型 → 输出最终回答。
 
 ## 目录怎么分
 
 ```text
-codex-rust/
+rust-mini-agent/
 ├── Cargo.toml       # 项目元信息和依赖，类似 package.json
 ├── Cargo.lock       # Cargo 生成的依赖锁文件
 ├── README.md        # 目录说明、学习顺序和验收目标
@@ -52,7 +54,7 @@ tests/agent-tests/
     └── model_interface.rs # 替换模型及历史传递验证
 ```
 
-根目录 Cargo workspace 统一管理主项目和测试 crate。业务实现仍集中在根项目；`src/lib.rs` 使用 `pub mod` 公开模块，`main.rs` 和测试通过 `codex_rust::...` 使用它们。不提前添加配置层、数据库、长期记忆或 Web 服务。
+根目录 Cargo workspace 统一管理主项目和测试 crate。业务实现仍集中在根项目；`src/lib.rs` 使用 `pub mod` 公开模块，`main.rs` 和测试通过 `rust_mini_agent::...` 使用它们。不提前添加配置层、数据库、长期记忆或 Web 服务。
 
 ## 按什么顺序手写
 
@@ -118,7 +120,7 @@ cargo fmt --all --check
 cargo test --workspace
 ```
 
-只执行独立测试 crate：`cargo test -p codex-rust-tests`。workspace 已设置默认成员，在根目录运行 `cargo test` 也会包含它。
+只执行独立测试 crate：`cargo test -p rust-mini-agent-tests`。workspace 已设置默认成员，在根目录运行 `cargo test` 也会包含它。
 
 将 `.env.example` 复制为 `.env` 并填写密钥、模型名后，直接 `cargo run` 进入真实 DeepSeek 多轮聊天。主程序和真实模型示例启动时通过 `dotenvy` 从当前目录或父目录查找 `.env`，已有环境变量优先；没有文件时也可直接使用环境变量，格式错误会明确报告。同一个 Agent 保留当前进程中的历史，支持跳过空行、`/clear` 开始新会话、`/save` 保存、`/load` 恢复、`/exit` 和 EOF 退出；模型或工具链路请求失败时报告错误并结束会话。这些本地命令不会发送模型请求。
 

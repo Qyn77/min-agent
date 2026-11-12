@@ -241,4 +241,4 @@ User：计算 2 + 3
 
 测试只使用公开接口；轮数上限用例先确认本轮停止，再通过下一次 `run` 验证预设回复没有被提前消费，不再访问私有 `model` 字段。
 
-迁移后已通过 `cargo check --workspace --all-targets`、`cargo test --workspace`（5 个测试）、`cargo run` 和 `cargo fmt --all --check`。单独运行测试 crate 可使用 `cargo test -p codex-rust-tests`。
+迁移后已通过 `cargo check --workspace --all-targets`、`cargo test --workspace`（5 个测试）、`cargo run` 和 `cargo fmt --all --check`。单独运行测试 crate 可使用 `cargo test -p rust-mini-agent-tests`。

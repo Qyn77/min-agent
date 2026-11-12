@@ -1,7 +1,7 @@
 //! 显式运行真实服务验收：cargo run --example deepseek_acceptance
 //! 需要 DEEPSEEK_API_KEY 和 DEEPSEEK_MODEL，默认测试不会运行此示例。
 
-use codex_rust::{
+use rust_mini_agent::{
     agent::Agent,
     llm::DeepSeekLlm,
     message::{HistoryEntry, ModelReply, Role},
@@ -59,7 +59,7 @@ fn check_direct_answer() -> Result<(), String> {
 }
 
 fn run() -> Result<(), String> {
-    codex_rust::config::load_env()?;
+    rust_mini_agent::config::load_env()?;
     check_tool_call()?;
     check_direct_answer()?;
     println!("真实服务的工具链路与直接回答验收通过；请同时核对最终回答是否表达了 441。");

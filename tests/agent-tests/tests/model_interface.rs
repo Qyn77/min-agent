@@ -1,6 +1,6 @@
-use codex_rust::agent::Agent;
-use codex_rust::llm::LanguageModel;
-use codex_rust::message::{HistoryEntry, ModelReply, ToolCall};
+use rust_mini_agent::agent::Agent;
+use rust_mini_agent::llm::LanguageModel;
+use rust_mini_agent::message::{HistoryEntry, ModelReply, ToolCall};
 
 // 第二种模型实现：检查收到的历史，并根据实际工具结果生成回答。
 struct HistoryCheckingModel {

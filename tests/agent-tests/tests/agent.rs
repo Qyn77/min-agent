@@ -1,6 +1,6 @@
-use codex_rust::agent::Agent;
-use codex_rust::llm::FakeLlm;
-use codex_rust::message::{HistoryEntry, ModelReply, Role, ToolCall};
+use rust_mini_agent::agent::Agent;
+use rust_mini_agent::llm::FakeLlm;
+use rust_mini_agent::message::{HistoryEntry, ModelReply, Role, ToolCall};
 
 fn call(name: &str) -> ModelReply {
     ModelReply::ToolCalls(vec![ToolCall {

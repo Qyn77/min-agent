@@ -1,4 +1,4 @@
-use codex_rust::{
+use rust_mini_agent::{
     agent::Agent,
     events::AgentEvent,
     llm::FakeLlm,

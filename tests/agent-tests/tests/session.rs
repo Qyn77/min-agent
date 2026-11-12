@@ -1,4 +1,4 @@
-use codex_rust::{
+use rust_mini_agent::{
     agent::Agent,
     llm::{FakeLlm, LanguageModel},
     message::{HistoryEntry, Message, ModelReply, Role, ToolCall},
@@ -16,7 +16,7 @@ struct TestDir(PathBuf);
 impl TestDir {
     fn new() -> Self {
         let path = std::env::temp_dir().join(format!(
-            "codex-rust-session-{}-{}",
+            "rust-mini-agent-session-{}-{}",
             std::process::id(),
             NEXT_ID.fetch_add(1, Ordering::Relaxed)
         ));
@@ -195,10 +195,12 @@ fn incomplete_or_unexpected_message_sequences_are_rejected() {
     let mut no_answer = completed_history();
     no_answer.pop();
     let mut extra_result = completed_history();
-    extra_result.push(HistoryEntry::ToolResult(codex_rust::message::ToolResult {
-        call_id: "extra".into(),
-        outcome: Ok(1),
-    }));
+    extra_result.push(HistoryEntry::ToolResult(
+        rust_mini_agent::message::ToolResult {
+            call_id: "extra".into(),
+            outcome: Ok(1),
+        },
+    ));
     let mut empty_batch = completed_history();
     empty_batch[1] = HistoryEntry::ModelReply(ModelReply::ToolCalls(vec![]));
     let mut bad_args = completed_history();

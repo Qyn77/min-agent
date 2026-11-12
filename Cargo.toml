@@ -1,7 +1,8 @@
 [package]
-name = "codex-rust"
+name = "rust-mini-agent"
 version = "0.1.0"
 edition = "2024"
+description = "A minimal tool-calling agent in Rust, built step by step."
 publish = false
 
 [dependencies]

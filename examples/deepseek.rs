@@ -1,9 +1,9 @@
 //! 手动运行：cargo run --example deepseek -- "请调用加法工具计算 17 + 26"
 
-use codex_rust::{agent::Agent, llm::DeepSeekLlm};
+use rust_mini_agent::{agent::Agent, llm::DeepSeekLlm};
 
 fn run() -> Result<(), String> {
-    codex_rust::config::load_env()?;
+    rust_mini_agent::config::load_env()?;
     let prompt = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
     if prompt.trim().is_empty() {
         return Err(
