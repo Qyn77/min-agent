@@ -6,7 +6,7 @@ fn run() -> Result<(), String> {
     codex_rust::config::load_env()?;
     // Agent 在循环外创建，连续输入共用同一份对话历史。
     let mut agent = Agent::new(DeepSeekLlm::from_env()?, 5);
-    println!("DeepSeek 终端聊天：输入问题后回车，输入 /exit 或按 Ctrl-D 退出。");
+    println!("DeepSeek 终端聊天：输入问题后回车，/clear 开始新会话，/exit 或 Ctrl-D 退出。");
 
     loop {
         print!("你：");
@@ -27,6 +27,12 @@ fn run() -> Result<(), String> {
         }
         if text == "/exit" {
             break;
+        }
+        if text == "/clear" {
+            // 新实例没有旧历史；命令只在本地处理，不交给模型。
+            agent = Agent::new(DeepSeekLlm::from_env()?, 5);
+            println!("已开始新会话。");
+            continue;
         }
 
         // 请求失败则退出，避免继续使用可能未完成的工具交互历史。

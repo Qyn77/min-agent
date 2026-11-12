@@ -63,7 +63,7 @@ tests/agent-tests/
 - [第 3 步：工具](docs/third-step.md)：3.1、3.2 已验收，工具调用与结果通过 ID 关联。
 - [第 4 步：Agent 循环](docs/fourth-step.md)：4.1～4.3 已实现并验收，5 个测试通过；下一步接入真实模型 API。
 - [第 5 步：DeepSeek API](docs/fifth-step.md)：5.1～5.3 已完成，18 个离线测试及真实服务验收通过。
-- [第 6 步：终端多轮聊天](docs/sixth-step.md)：6.1、6.2 已实现并验收，支持共享历史的真实多轮聊天；下一小节增加会话清空。
+- [第 6 步：终端多轮聊天](docs/sixth-step.md)：6.1～6.3 已实现并验收，支持真实多轮聊天和 `/clear` 开始新会话。
 
 每一步都按「阅读教程 → 手写代码 → 验收 → 同步文档 → 提交 commit」推进。每次提交包含本步实现及相关文档，方便开源读者沿提交历史复现学习过程。教程保留题目和验收要求，完成后补充结果与关键知识点；README 的进度与实际代码保持一致。
 
@@ -99,7 +99,7 @@ cargo test --workspace
 
 只执行独立测试 crate：`cargo test -p codex-rust-tests`。workspace 已设置默认成员，在根目录运行 `cargo test` 也会包含它。
 
-将 `.env.example` 复制为 `.env` 并填写密钥、模型名后，直接 `cargo run` 进入真实 DeepSeek 多轮聊天。主程序和真实模型示例启动时通过 `dotenvy` 从当前目录或父目录查找 `.env`，已有环境变量优先；没有文件时也可直接使用环境变量，格式错误会明确报告。同一个 Agent 保留当前进程中的历史，支持跳过空行、`/exit` 和 EOF 退出；模型或工具链路请求失败时报告错误并结束会话。
+将 `.env.example` 复制为 `.env` 并填写密钥、模型名后，直接 `cargo run` 进入真实 DeepSeek 多轮聊天。主程序和真实模型示例启动时通过 `dotenvy` 从当前目录或父目录查找 `.env`，已有环境变量优先；没有文件时也可直接使用环境变量，格式错误会明确报告。同一个 Agent 保留当前进程中的历史，支持跳过空行、`/clear` 开始新会话、`/exit` 和 EOF 退出；模型或工具链路请求失败时报告错误并结束会话。`/clear` 在本地替换 Agent，不发送模型请求。
 
 不需要密钥的旧演示通过 `cargo run --example offline` 运行。项目使用 `reqwest` 发送 HTTP、`serde` 和 `serde_json` 处理协议数据，Agent 循环由项目自己实现。
 
