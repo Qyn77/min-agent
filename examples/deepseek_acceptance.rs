@@ -1,0 +1,72 @@
+//! 显式运行真实服务验收：cargo run --example deepseek_acceptance
+//! 需要 DEEPSEEK_API_KEY 和 DEEPSEEK_MODEL，默认测试不会运行此示例。
+
+use codex_rust::{
+    agent::Agent,
+    llm::DeepSeekLlm,
+    message::{HistoryEntry, ModelReply, Role},
+};
+
+fn check_tool_call() -> Result<(), String> {
+    let mut agent = Agent::new(DeepSeekLlm::from_env()?, 5);
+    let answer =
+        agent.run("请务必调用一次 add 工具计算 173 + 268，收到工具结果后再回答。".into())?;
+
+    // 验证历史中的请求和结果，不能仅凭最终文本判断是否调用过工具。
+    let history = agent.history();
+    match history {
+        [
+            HistoryEntry::Message(user),
+            HistoryEntry::ModelReply(ModelReply::ToolCall(call)),
+            HistoryEntry::ToolResult(result),
+            HistoryEntry::ModelReply(ModelReply::Text(text)),
+        ] if matches!(user.role, Role::User)
+            && call.name == "add"
+            && (call.args == vec![173, 268] || call.args == vec![268, 173])
+            && !call.id.trim().is_empty()
+            && call.id == result.call_id
+            && result.outcome == Ok(441)
+            && text == &answer
+            && !text.trim().is_empty() =>
+        {
+            println!("通过：模型请求 add，参数为 {:?}", call.args);
+            println!("通过：请求与结果 ID 均为 {}，实际结果为 441", call.id);
+            println!("模型最终回答：{answer}");
+            Ok(())
+        }
+        _ => {
+            println!("验收未通过，本次历史：{history:#?}");
+            Err("历史未形成预期的用户消息 → 加法请求 → 对应结果 → 最终回答链路".into())
+        }
+    }
+}
+
+fn check_direct_answer() -> Result<(), String> {
+    // 使用新的 Agent，不混入上一项的历史。
+    let mut agent = Agent::new(DeepSeekLlm::from_env()?, 2);
+    let answer = agent.run("你好，请用一句中文打招呼，不需要计算，也不要调用工具。".into())?;
+    match agent.history() {
+        [
+            HistoryEntry::Message(_),
+            HistoryEntry::ModelReply(ModelReply::Text(text)),
+        ] if !text.trim().is_empty() && text == &answer => {
+            println!("通过：模型直接回答，未调用工具：{answer}");
+            Ok(())
+        }
+        _ => Err("普通问候没有形成预期的直接回答".into()),
+    }
+}
+
+fn run() -> Result<(), String> {
+    check_tool_call()?;
+    check_direct_answer()?;
+    println!("真实服务的工具链路与直接回答验收通过；请同时核对最终回答是否表达了 441。");
+    Ok(())
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("真实服务验收未完成：{error}");
+        std::process::exit(1);
+    }
+}
