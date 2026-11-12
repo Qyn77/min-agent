@@ -58,6 +58,7 @@ fn check_direct_answer() -> Result<(), String> {
 }
 
 fn run() -> Result<(), String> {
+    codex_rust::config::load_env()?;
     check_tool_call()?;
     check_direct_answer()?;
     println!("真实服务的工具链路与直接回答验收通过；请同时核对最终回答是否表达了 441。");

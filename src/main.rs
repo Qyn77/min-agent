@@ -1,14 +1,21 @@
 use std::io::{self, Write};
 
-fn main() -> io::Result<()> {
-    println!("终端输入练习：输入内容后回车，输入 /exit 或按 Ctrl-D 退出。");
+use codex_rust::{agent::Agent, llm::DeepSeekLlm};
+
+fn run() -> Result<(), String> {
+    codex_rust::config::load_env()?;
+    // Agent 在循环外创建，连续输入共用同一份对话历史。
+    let mut agent = Agent::new(DeepSeekLlm::from_env()?, 5);
+    println!("DeepSeek 终端聊天：输入问题后回车，输入 /exit 或按 Ctrl-D 退出。");
 
     loop {
         print!("你：");
-        io::stdout().flush()?;
+        io::stdout().flush().map_err(|error| error.to_string())?;
 
         let mut input = String::new();
-        let bytes = io::stdin().read_line(&mut input)?;
+        let bytes = io::stdin()
+            .read_line(&mut input)
+            .map_err(|error| error.to_string())?;
         if bytes == 0 {
             println!();
             break;
@@ -22,8 +29,17 @@ fn main() -> io::Result<()> {
             break;
         }
 
-        println!("收到：{text}");
+        // 请求失败则退出，避免继续使用可能未完成的工具交互历史。
+        let answer = agent.run(text.to_string())?;
+        println!("助手：{answer}");
     }
 
     Ok(())
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("会话已结束：{error}");
+        std::process::exit(1);
+    }
 }

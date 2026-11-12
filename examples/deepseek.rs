@@ -3,6 +3,7 @@
 use codex_rust::{agent::Agent, llm::DeepSeekLlm};
 
 fn run() -> Result<(), String> {
+    codex_rust::config::load_env()?;
     let prompt = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
     if prompt.trim().is_empty() {
         return Err(
