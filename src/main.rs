@@ -1,6 +1,6 @@
 use std::io::{self, Write};
 
-use codex_rust::{agent::Agent, llm::DeepSeekLlm, session};
+use codex_rust::{agent::Agent, events::AgentEvent, llm::DeepSeekLlm, session};
 
 fn run() -> Result<(), String> {
     codex_rust::config::load_env()?;
@@ -58,7 +58,18 @@ fn run() -> Result<(), String> {
         }
 
         // 请求失败则退出，避免继续使用可能未完成的工具交互历史。
-        let answer = agent.run(text.to_string())?;
+        let answer = agent.run_with_events(text.to_string(), |event| match event {
+            AgentEvent::ToolStarted(call) => {
+                println!(
+                    "[调用工具] {} {:?}（ID：{}）",
+                    call.name, call.args, call.id
+                );
+            }
+            AgentEvent::ToolFinished(result) => match &result.outcome {
+                Ok(value) => println!("[工具结果] {}（ID：{}）", value, result.call_id),
+                Err(error) => println!("[工具失败] {}（ID：{}）", error, result.call_id),
+            },
+        })?;
         println!("助手：{answer}");
     }
 

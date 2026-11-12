@@ -21,10 +21,12 @@ codex-rust/
 │   ├── seventh-step.md # 第 7 步：系统提示词管理
 │   ├── eighth-step.md  # 第 8 步：工具注册与选择
 │   ├── ninth-step.md   # 第 9 步：同一回复中的多个工具调用
-│   └── tenth-step.md   # 第 10 步：保存和恢复会话
+│   ├── tenth-step.md   # 第 10 步：保存和恢复会话
+│   └── eleventh-step.md # 第 11 步：工具执行事件与终端显示
 └── src/
     ├── lib.rs       # 公共模块入口，供主程序和测试 crate 使用
     ├── config.rs    # 启动时加载可选的 .env
+    ├── events.rs    # 工具开始、完成的只读事件
     ├── main.rs      # 程序入口：读取输入、创建 Agent、打印结果
     ├── message.rs   # 消息、角色、工具调用等数据类型
     ├── prompts.rs   # 系统提示词及模型配置标识
@@ -46,6 +48,7 @@ tests/agent-tests/
     ├── deepseek.rs        # 本地模拟服务验证 HTTP 协议
     ├── tools.rs           # 工具注册、减法和参数边界验证
     ├── session.rs         # 会话文件往返、恢复和损坏存档验证
+    ├── events.rs          # 执行事件顺序和结果关联验证
     └── model_interface.rs # 替换模型及历史传递验证
 ```
 
@@ -65,6 +68,7 @@ tests/agent-tests/
 | 8 | `tools.rs`、`llm/deepseek.rs` | 统一注册工具说明与执行函数，增加减法 | 模型按问题选择 add 或 subtract | 函数指针、查找、共享参数类型 |
 | 9 | `message.rs`、`agent.rs`、`llm/deepseek.rs` | 一条模型回复携带多个工具请求，逐个执行并关联结果 | 一次提出加法和减法，返回两个结果后汇总回答 | Vec、整批校验、Result 收集、调用 ID |
 | 10 | `session.rs`、`message.rs`、`main.rs` | 保存和恢复完整对话历史 | 退出程序后加载存档，仍能继续先前对话 | Serialize、Deserialize、文件读写、消息完整性 |
+| 11 | `events.rs`、`agent.rs`、`main.rs` | Agent 发送工具事件，CLI 显示调用过程 | 实时看到工具名、参数、结果及调用 ID | 借用事件、FnMut、闭包和回调 |
 
 每一步先完成一个可运行的小闭环，再进入下一步。测试集中写在 `tests/agent-tests/tests/`，通过公开接口验证行为，方便阅读实现时专注业务流程。
 
@@ -80,6 +84,7 @@ tests/agent-tests/
 - [第 8 步：工具注册与选择](docs/eighth-step.md)：已实现并验收，26 个离线测试通过，真实模型正确选择加法和减法。
 - [第 9 步：多个工具调用](docs/ninth-step.md)：已实现并验收，31 个离线测试通过，真实模型一次提出两个请求并正确汇总。
 - [第 10 步：会话保存与恢复](docs/tenth-step.md)：已实现并验收，41 个离线测试通过，真实重启后恢复上下文已验证。
+- [第 11 步：工具执行事件](docs/eleventh-step.md)：已实现并验收，47 个离线测试通过，真实终端显示批量调用过程。
 
 每一步都按「阅读教程 → 手写代码 → 验收 → 同步文档 → 提交 commit」推进。每次提交包含本步实现及相关文档，方便开源读者沿提交历史复现学习过程。教程保留题目和验收要求，完成后补充结果与关键知识点；README 的进度与实际代码保持一致。
 
@@ -118,6 +123,8 @@ cargo test --workspace
 将 `.env.example` 复制为 `.env` 并填写密钥、模型名后，直接 `cargo run` 进入真实 DeepSeek 多轮聊天。主程序和真实模型示例启动时通过 `dotenvy` 从当前目录或父目录查找 `.env`，已有环境变量优先；没有文件时也可直接使用环境变量，格式错误会明确报告。同一个 Agent 保留当前进程中的历史，支持跳过空行、`/clear` 开始新会话、`/save` 保存、`/load` 恢复、`/exit` 和 EOF 退出；模型或工具链路请求失败时报告错误并结束会话。这些本地命令不会发送模型请求。
 
 `/save` 写入并覆盖当前目录的 `.sessions/current.json`，`/load` 校验后替换当前历史。不会自动保存或自动加载会话，`/clear` 不删除磁盘存档，恢复失败不改变当前会话。存档是明文历史，不包含模型配置及密钥；对话中实际出现的内容会保存。`.sessions/` 已被 Git 忽略。
+
+终端默认显示 `[调用工具]`、`[工具结果]` 或 `[工具失败]`，附带调用 ID。事件在执行时同步通知 CLI，不追加到模型历史或存档。库调用方可继续使用 `run()`，需要观察过程时使用 `run_with_events()`。
 
 不需要密钥的旧演示通过 `cargo run --example offline` 运行。项目使用 `reqwest` 发送 HTTP、`serde` 和 `serde_json` 处理协议数据，Agent 循环由项目自己实现。
 

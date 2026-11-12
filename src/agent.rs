@@ -1,5 +1,6 @@
 //! 保存对话历史，重复调用模型并执行工具，直到得到文本回答。
 
+use crate::events::AgentEvent;
 use crate::llm::LanguageModel;
 use crate::message::{HistoryEntry, Message, ModelReply, Role};
 use crate::tools::{execute_call, validate_calls};
@@ -31,6 +32,14 @@ impl<M: LanguageModel> Agent<M> {
     }
 
     pub fn run(&mut self, input: String) -> Result<String, String> {
+        self.run_with_events(input, |_| {})
+    }
+
+    pub fn run_with_events(
+        &mut self,
+        input: String,
+        mut on_event: impl FnMut(AgentEvent<'_>),
+    ) -> Result<String, String> {
         if self.max_rounds == 0 {
             return Err("最大轮数必须大于 0".to_string());
         }
@@ -59,7 +68,9 @@ impl<M: LanguageModel> Agent<M> {
                         )));
                     // 一条模型消息保存整个请求列表，随后每个调用对应一条结果。
                     for call in calls {
+                        on_event(AgentEvent::ToolStarted(&call));
                         let result = execute_call(call);
+                        on_event(AgentEvent::ToolFinished(&result));
                         // 某个工具失败也记录结果，继续完成其他调用。
                         self.history.push(HistoryEntry::ToolResult(result));
                     }

@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod config;
+pub mod events;
 pub mod llm;
 pub mod message;
 pub mod prompts;
