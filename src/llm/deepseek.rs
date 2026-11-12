@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::message::{HistoryEntry, ModelReply, Role, ToolCall};
 use crate::prompts::system_prompt;
+use crate::tools;
 
 use super::LanguageModel;
 
@@ -122,7 +123,7 @@ fn request_body(model: &str, history: &[HistoryEntry]) -> Value {
             "role":"assistant", "content":null,
             "tool_calls":[{"id":call.id, "type":"function", "function":{
                 "name":call.name,
-                "arguments":json!({"a":call.args.first(), "b":call.args.get(1)}).to_string(),
+                "arguments":tools::arguments_json(&call.args).to_string(),
             }}],
         }),
         HistoryEntry::ToolResult(result) => json!({
@@ -136,13 +137,7 @@ fn request_body(model: &str, history: &[HistoryEntry]) -> Value {
     json!({
         "model":model, "messages":messages, "stream":false,
         "thinking":{"type":"disabled"},
-        "tools":[{"type":"function", "function":{
-            "name":"add", "description":"计算两个整数的和。需要计算加法时调用此工具。",
-            "parameters":{
-                "type":"object", "properties":{"a":{"type":"integer"}, "b":{"type":"integer"}},
-                "required":["a","b"], "additionalProperties":false,
-            },
-        }}],
+        "tools":tools::definitions(),
     })
 }
 
@@ -179,13 +174,6 @@ struct FunctionCall {
     arguments: String,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AddArguments {
-    a: i64,
-    b: i64,
-}
-
 fn parse_reply(response: ChatResponse) -> Result<ModelReply, String> {
     let mut choices = response.choices;
     if choices.len() != 1 {
@@ -211,12 +199,11 @@ fn parse_reply(response: ChatResponse) -> Result<ModelReply, String> {
         {
             return Err("工具调用的 ID、名称或类型无效".into());
         }
-        let args: AddArguments = serde_json::from_str(&call.function.arguments)
-            .map_err(|_| "工具参数必须是包含 i64 整数 a、b 的 JSON 对象")?;
+        let args = tools::parse_arguments(&call.function.arguments)?;
         return Ok(ModelReply::ToolCall(ToolCall {
             id: call.id,
             name: call.function.name,
-            args: vec![args.a, args.b],
+            args,
         }));
     }
     if choice.finish_reason != "stop" {

@@ -144,6 +144,8 @@ fn real_http_adapter_round_trips_tool_request_and_result() {
         json!({"role":"user","content":"计算 17 + 26"})
     );
     assert_eq!(requests[0]["tools"][0]["function"]["name"], "add");
+    assert_eq!(requests[0]["tools"].as_array().unwrap().len(), 2);
+    assert_eq!(requests[0]["tools"][1]["function"]["name"], "subtract");
     assert_eq!(
         requests[0]["tools"][0]["function"]["parameters"]["required"],
         json!(["a", "b"])
@@ -177,6 +179,29 @@ fn adapter_returns_plain_text_without_executing_a_tool() {
     assert_eq!(agent.run("你好".into()), Ok("你好".into()));
     assert_eq!(agent.history().len(), 2);
     server.join().unwrap();
+}
+
+#[test]
+fn subtraction_request_is_executed_and_result_sent_to_model() {
+    let mut subtract = call(r#"{"a":17,"b":26}"#);
+    subtract["function"]["name"] = json!("subtract");
+    let (endpoint, server) = server(
+        vec![
+            (200, reply(Value::Null, json!([subtract]), "tool_calls")),
+            (200, reply(json!("结果是 -9"), json!([]), "stop")),
+        ],
+        Duration::ZERO,
+    );
+    let mut agent = Agent::new(client(&endpoint), 2);
+    assert_eq!(agent.run("计算 17 - 26".into()), Ok("结果是 -9".into()));
+    let requests = server.join().unwrap();
+    let messages = &requests[1]["messages"];
+    assert_eq!(messages[2]["tool_calls"][0]["function"]["name"], "subtract");
+    assert_eq!(messages[3]["tool_call_id"], "remote_call");
+    assert_eq!(
+        serde_json::from_str::<Value>(messages[3]["content"].as_str().unwrap()).unwrap(),
+        json!({"result":-9})
+    );
 }
 
 #[test]
