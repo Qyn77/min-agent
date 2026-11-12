@@ -1,121 +1,29 @@
-use codex_rust::agent::Agent;
-use codex_rust::llm::FakeLlm;
-use codex_rust::message::{HistoryEntry, Message, ModelReply, Role, ToolCall};
-use codex_rust::tools::{execute, execute_call};
-fn main() {
-    println!("Rust Agent 学习演示：消息、模型回复和工具执行。");
-    let history: Vec<Message> = vec![
-        Message {
-            role: Role::User,
-            content: String::from("你好"),
-        },
-        Message {
-            role: Role::Assistant,
-            content: String::from("你好，我是助手"),
-        },
-    ];
-    println!("对话内容：{:?}", history);
+use std::io::{self, Write};
 
-    let responses: Vec<ModelReply> = vec![
-        ModelReply::ToolCall(ToolCall {
-            id: String::from("call_demo"),
-            name: String::from("add"),
-            args: vec![2, 3],
-        }),
-        ModelReply::Text(String::from("计算结果是 5")),
-    ];
+fn main() -> io::Result<()> {
+    println!("终端输入练习：输入内容后回车，输入 /exit 或按 Ctrl-D 退出。");
 
-    let mut agent = Agent::new(FakeLlm::new(responses), 3);
-    match agent.run(String::from("计算 2 + 3")) {
-        Ok(answer) => println!("Agent 最终回答：{}", answer),
-        Err(error) => println!("Agent 错误：{}", error),
-    }
-    println!("完整对话历史：");
-    for entry in agent.history() {
-        match entry {
-            HistoryEntry::Message(message) => {
-                println!("{:?}：{}", message.role, message.content)
-            }
-            HistoryEntry::ModelReply(ModelReply::Text(text)) => println!("模型回答：{}", text),
-            HistoryEntry::ModelReply(ModelReply::ToolCall(call)) => println!(
-                "模型请求工具：ID={}，名称={}，参数={:?}",
-                call.id, call.name, call.args
-            ),
-            HistoryEntry::ToolResult(result) => {
-                println!("工具结果：ID={}，{:?}", result.call_id, result.outcome)
-            }
+    loop {
+        print!("你：");
+        io::stdout().flush()?;
+
+        let mut input = String::new();
+        let bytes = io::stdin().read_line(&mut input)?;
+        if bytes == 0 {
+            println!();
+            break;
         }
-    }
 
-    match execute("add", &[0, 1]) {
-        Ok(msg) => println!("工具调用结果为：{:?}", msg),
-        Err(e) => println!("出错了：{:?}", e),
-    }
-    match execute("add", &[2, 3]) {
-        Ok(msg) => println!("工具调用结果为：{:?}", msg), // 预期: Ok(5)
-        Err(e) => println!("出错了：{:?}", e),
-    }
-
-    match execute("add", &[-2, 3]) {
-        Ok(msg) => println!("工具调用结果为：{:?}", msg), // 预期: Ok(1)
-        Err(e) => println!("出错了：{:?}", e),
-    }
-
-    match execute("unknown", &[2, 3]) {
-        Ok(msg) => println!("工具调用结果为：{:?}", msg), // 预期: 未知工具错误
-        Err(e) => println!("出错了：{:?}", e),
-    }
-
-    match execute("add", &[2]) {
-        Ok(msg) => println!("工具调用结果为：{:?}", msg), // 预期: 参数数量错误
-        Err(e) => println!("出错了：{:?}", e),
-    }
-
-    match execute("add", &[]) {
-        Ok(msg) => println!("工具调用结果为：{:?}", msg), // 预期: 参数数量错误，无越界 panic
-        Err(e) => println!("出错了：{:?}", e),
-    }
-
-    match execute("add", &[2, 3, 4]) {
-        Ok(msg) => println!("工具调用结果为：{:?}", msg), // 预期: 参数数量错误
-        Err(e) => println!("出错了：{:?}", e),
-    }
-
-    match execute("add", &[i64::MAX, 1]) {
-        Ok(msg) => println!("工具调用结果为：{:?}", msg), // 预期: 溢出错误，无 panic
-        Err(e) => println!("出错了：{:?}", e),
-    }
-
-    // 每个请求都有独立 ID，成功和失败都应保留对应 ID。
-    let calls = vec![
-        ToolCall {
-            id: String::from("call_1"),
-            name: String::from("add"),
-            args: vec![2, 3],
-        },
-        ToolCall {
-            id: String::from("call_2"),
-            name: String::from("unknown"),
-            args: vec![2, 3],
-        },
-        ToolCall {
-            id: String::from("call_3"),
-            name: String::from("add"),
-            args: vec![2],
-        },
-        ToolCall {
-            id: String::from("call_4"),
-            name: String::from("add"),
-            args: vec![i64::MAX, 1],
-        },
-    ];
-
-    for call in calls {
-        // call 的所有权交给 execute_call，后面读取返回的结果。
-        let result = execute_call(call);
-        match result.outcome {
-            Ok(value) => println!("调用 {} 成功：{}", result.call_id, value),
-            Err(error) => println!("调用 {} 失败：{}", result.call_id, error),
+        let text = input.trim();
+        if text.is_empty() {
+            continue;
         }
+        if text == "/exit" {
+            break;
+        }
+
+        println!("收到：{text}");
     }
+
+    Ok(())
 }

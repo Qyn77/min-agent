@@ -16,7 +16,8 @@ codex-rust/
 │   ├── second-step.md # 第 2 步：假模型
 │   ├── third-step.md  # 第 3 步：工具（分小节实现）
 │   ├── fourth-step.md # 第 4 步：模型回复与 Agent 循环
-│   └── fifth-step.md  # 第 5 步：DeepSeek 官方 API
+│   ├── fifth-step.md  # 第 5 步：DeepSeek 官方 API
+│   └── sixth-step.md  # 第 6 步：终端多轮聊天
 └── src/
     ├── lib.rs       # 公共模块入口，供主程序和测试 crate 使用
     ├── main.rs      # 程序入口：读取输入、创建 Agent、打印结果
@@ -61,7 +62,7 @@ tests/agent-tests/
 - [第 3 步：工具](docs/third-step.md)：3.1、3.2 已验收，工具调用与结果通过 ID 关联。
 - [第 4 步：Agent 循环](docs/fourth-step.md)：4.1～4.3 已实现并验收，5 个测试通过；下一步接入真实模型 API。
 - [第 5 步：DeepSeek API](docs/fifth-step.md)：5.1～5.3 已完成，18 个离线测试及真实服务验收通过。
-- 第 6 步：终端输入与多轮对话，开始前补充教程。
+- [第 6 步：终端多轮聊天](docs/sixth-step.md)：6.1 输入循环已实现并验收；之后接入 Agent 和会话清空。
 
 每一步都按「阅读教程 → 手写代码 → 验收 → 同步文档 → 提交 commit」推进。每次提交包含本步实现及相关文档，方便开源读者沿提交历史复现学习过程。教程保留题目和验收要求，完成后补充结果与关键知识点；README 的进度与实际代码保持一致。
 
@@ -97,7 +98,7 @@ cargo test --workspace
 
 只执行独立测试 crate：`cargo test -p codex-rust-tests`。workspace 已设置默认成员，在根目录运行 `cargo test` 也会包含它。
 
-默认 `cargo run` 仍运行假模型，不需要密钥。项目现使用 `reqwest` 发送 HTTP、`serde` 和 `serde_json` 处理协议数据，Agent 循环由项目自己实现。
+默认 `cargo run` 进入终端输入练习，支持连续输入和回显、跳过空行、`/exit` 和 EOF 退出，暂不调用模型，不需要密钥。旧的假模型及工具演示通过 `cargo run --example offline` 运行。项目使用 `reqwest` 发送 HTTP、`serde` 和 `serde_json` 处理协议数据，Agent 循环由项目自己实现。
 
 真实模型示例位于 `examples/deepseek.rs`，设置 `DEEPSEEK_API_KEY`、`DEEPSEEK_MODEL` 后运行：
 
