@@ -34,6 +34,9 @@ fn server(
                     Err(error) => panic!("本地服务失败：{error}"),
                 }
             };
+            // macOS 的已接受连接可能继承监听端的非阻塞状态。
+            // 这里只让 accept 轮询；HTTP 请求读取需要阻塞并受读取超时约束。
+            stream.set_nonblocking(false).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(2)))
                 .unwrap();
