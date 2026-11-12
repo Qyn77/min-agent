@@ -2,7 +2,7 @@
 
 use crate::llm::LanguageModel;
 use crate::message::{HistoryEntry, Message, ModelReply, Role};
-use crate::tools::execute_call;
+use crate::tools::{execute_call, validate_calls};
 
 pub struct Agent<M: LanguageModel> {
     model: M,
@@ -43,13 +43,19 @@ impl<M: LanguageModel> Agent<M> {
                         .push(HistoryEntry::ModelReply(ModelReply::Text(text.clone())));
                     return Ok(text);
                 }
-                ModelReply::ToolCall(call) => {
-                    // 保存原请求；执行函数取得复制品的所有权。
-                    let result = execute_call(call.clone());
+                ModelReply::ToolCalls(calls) => {
+                    // 在执行前校验整批，避免空请求或重复 ID 造成结果关联不清。
+                    validate_calls(&calls)?;
                     self.history
-                        .push(HistoryEntry::ModelReply(ModelReply::ToolCall(call)));
-                    // 工具错误也回传给模型，让下一轮有机会修正请求。
-                    self.history.push(HistoryEntry::ToolResult(result));
+                        .push(HistoryEntry::ModelReply(ModelReply::ToolCalls(
+                            calls.clone(),
+                        )));
+                    // 一条模型消息保存整个请求列表，随后每个调用对应一条结果。
+                    for call in calls {
+                        let result = execute_call(call);
+                        // 某个工具失败也记录结果，继续完成其他调用。
+                        self.history.push(HistoryEntry::ToolResult(result));
+                    }
                 }
             }
         }

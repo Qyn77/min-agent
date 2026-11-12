@@ -2,8 +2,25 @@
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 
 use crate::message::{ToolCall, ToolResult};
+
+pub fn validate_calls(calls: &[ToolCall]) -> Result<(), String> {
+    if calls.is_empty() {
+        return Err("工具调用列表不能为空".into());
+    }
+    let mut ids = HashSet::new();
+    for call in calls {
+        if call.id.trim().is_empty() || call.name.trim().is_empty() {
+            return Err("工具调用的 ID 或名称不能为空".into());
+        }
+        if !ids.insert(call.id.as_str()) {
+            return Err("同一批工具调用的 ID 不能重复".into());
+        }
+    }
+    Ok(())
+}
 
 struct ToolSpec {
     name: &'static str,

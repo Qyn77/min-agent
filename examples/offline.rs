@@ -17,11 +17,11 @@ fn main() {
     println!("对话内容：{:?}", history);
 
     let responses: Vec<ModelReply> = vec![
-        ModelReply::ToolCall(ToolCall {
+        ModelReply::ToolCalls(vec![ToolCall {
             id: String::from("call_demo"),
             name: String::from("add"),
             args: vec![2, 3],
-        }),
+        }]),
         ModelReply::Text(String::from("计算结果是 5")),
     ];
 
@@ -37,10 +37,14 @@ fn main() {
                 println!("{:?}：{}", message.role, message.content)
             }
             HistoryEntry::ModelReply(ModelReply::Text(text)) => println!("模型回答：{}", text),
-            HistoryEntry::ModelReply(ModelReply::ToolCall(call)) => println!(
-                "模型请求工具：ID={}，名称={}，参数={:?}",
-                call.id, call.name, call.args
-            ),
+            HistoryEntry::ModelReply(ModelReply::ToolCalls(calls)) => {
+                for call in calls {
+                    println!(
+                        "模型请求工具：ID={}，名称={}，参数={:?}",
+                        call.id, call.name, call.args
+                    );
+                }
+            }
             HistoryEntry::ToolResult(result) => {
                 println!("工具结果：ID={}，{:?}", result.call_id, result.outcome)
             }

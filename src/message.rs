@@ -30,7 +30,7 @@ pub struct ToolResult {
 #[derive(Debug)]
 pub enum ModelReply {
     Text(String),
-    ToolCall(ToolCall),
+    ToolCalls(Vec<ToolCall>),
 }
 
 #[derive(Debug)]

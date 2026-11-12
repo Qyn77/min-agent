@@ -1,0 +1,60 @@
+//! 显式执行真实多工具验收：cargo run --example multi_tools
+
+use codex_rust::{
+    agent::Agent,
+    llm::DeepSeekLlm,
+    message::{HistoryEntry, ModelReply},
+};
+
+fn run() -> Result<(), String> {
+    codex_rust::config::load_env()?;
+    let mut agent = Agent::new(DeepSeekLlm::from_env()?, 3);
+    let answer = agent.run("请分别计算 12 + 8 和 30 - 7。这两个计算互不依赖，请在同一条回复里同时提出两个工具调用，收到两个结果后汇总回答。".into())?;
+    println!("本次历史：{:#?}", agent.history());
+    println!("最终回答：{answer}");
+
+    let [
+        HistoryEntry::Message(_),
+        HistoryEntry::ModelReply(ModelReply::ToolCalls(calls)),
+        HistoryEntry::ToolResult(first),
+        HistoryEntry::ToolResult(second),
+        HistoryEntry::ModelReply(ModelReply::Text(_)),
+    ] = agent.history()
+    else {
+        return Err("未形成一批两个工具调用和两个结果的预期历史".into());
+    };
+    if calls.len() != 2 || calls[0].id == calls[1].id {
+        return Err("调用数量或 ID 不符合预期".into());
+    }
+    let mut seen_add = false;
+    let mut seen_subtract = false;
+    for (call, result) in calls.iter().zip([first, second]) {
+        if call.id != result.call_id {
+            return Err("调用与结果 ID 不对应".into());
+        }
+        match call.name.as_str() {
+            "add"
+                if (call.args == vec![12, 8] || call.args == vec![8, 12])
+                    && result.outcome == Ok(20) =>
+            {
+                seen_add = true
+            }
+            "subtract" if call.args == vec![30, 7] && result.outcome == Ok(23) => {
+                seen_subtract = true
+            }
+            _ => return Err("工具、参数或实际执行结果不符合预期".into()),
+        }
+    }
+    if !seen_add || !seen_subtract {
+        return Err("未同时执行加法和减法".into());
+    }
+    println!("通过：同一轮提出两个工具请求，ID 与结果一一对应；请同时核对最终回答为 20 和 23。");
+    Ok(())
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("多工具验收未通过：{error}");
+        std::process::exit(1);
+    }
+}

@@ -15,17 +15,17 @@ impl LanguageModel for HistoryCheckingModel {
                 assert_eq!(history.len(), 1);
                 assert!(matches!(&history[0], HistoryEntry::Message(message)
                     if message.content == "计算 4 + 5"));
-                Ok(ModelReply::ToolCall(ToolCall {
+                Ok(ModelReply::ToolCalls(vec![ToolCall {
                     id: "interface_call".into(),
                     name: "add".into(),
                     args: vec![4, 5],
-                }))
+                }]))
             }
             2 => {
                 assert_eq!(history.len(), 3);
                 assert!(
-                    matches!(&history[1], HistoryEntry::ModelReply(ModelReply::ToolCall(call))
-                    if call.id == "interface_call")
+                    matches!(&history[1], HistoryEntry::ModelReply(ModelReply::ToolCalls(calls))
+                    if calls.len() == 1 && calls[0].id == "interface_call")
                 );
                 match &history[2] {
                     HistoryEntry::ToolResult(result) => {

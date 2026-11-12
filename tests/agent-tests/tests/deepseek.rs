@@ -304,7 +304,7 @@ fn invalid_parameters_are_errors_and_never_executed() {
 }
 
 #[test]
-fn multiple_calls_are_rejected_without_partial_execution() {
+fn duplicate_call_ids_are_rejected_without_partial_execution() {
     let (endpoint, server) = server(
         vec![(
             200,
@@ -317,7 +317,86 @@ fn multiple_calls_are_rejected_without_partial_execution() {
         Duration::ZERO,
     );
     let mut agent = Agent::new(client(&endpoint), 2);
-    assert!(agent.run("计算".into()).unwrap_err().contains("仅支持一个"));
+    assert!(
+        agent
+            .run("计算".into())
+            .unwrap_err()
+            .contains("ID 不能重复")
+    );
+    assert_eq!(agent.history().len(), 1);
+    server.join().unwrap();
+}
+
+#[test]
+fn multiple_calls_round_trip_in_one_assistant_message_with_all_results() {
+    let first = call(r#"{"a":12,"b":8}"#);
+    let mut second = call(r#"{"a":30,"b":7}"#);
+    second["id"] = json!("second_id");
+    second["function"]["name"] = json!("subtract");
+    let (endpoint, server) = server(
+        vec![
+            (
+                200,
+                reply(Value::Null, json!([first, second]), "tool_calls"),
+            ),
+            (200, reply(json!("20 和 23"), json!([]), "stop")),
+        ],
+        Duration::ZERO,
+    );
+    let mut agent = Agent::new(client(&endpoint), 2);
+    assert_eq!(agent.run("计算两个结果".into()), Ok("20 和 23".into()));
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 2);
+    let messages = requests[1]["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 5);
+    let calls = messages[2]["tool_calls"].as_array().unwrap();
+    assert_eq!(calls.len(), 2);
+    for (index, (id, name, expected, args)) in [
+        ("remote_call", "add", 20, json!({"a":12,"b":8})),
+        ("second_id", "subtract", 23, json!({"a":30,"b":7})),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(calls[index]["id"], id);
+        assert_eq!(calls[index]["function"]["name"], name);
+        assert_eq!(
+            serde_json::from_str::<Value>(calls[index]["function"]["arguments"].as_str().unwrap())
+                .unwrap(),
+            args
+        );
+        assert_eq!(messages[index + 3]["role"], "tool");
+        assert_eq!(messages[index + 3]["tool_call_id"], id);
+        assert_eq!(
+            serde_json::from_str::<Value>(messages[index + 3]["content"].as_str().unwrap())
+                .unwrap(),
+            json!({"result":expected})
+        );
+    }
+}
+
+#[test]
+fn invalid_second_call_prevents_partial_batch_execution() {
+    let mut invalid = call(r#"{"a":1}"#);
+    invalid["id"] = json!("invalid_id");
+    let (endpoint, server) = server(
+        vec![(
+            200,
+            reply(
+                Value::Null,
+                json!([call(r#"{"a":12,"b":8}"#), invalid]),
+                "tool_calls",
+            ),
+        )],
+        Duration::ZERO,
+    );
+    let mut agent = Agent::new(client(&endpoint), 2);
+    assert!(
+        agent
+            .run("执行批次".into())
+            .unwrap_err()
+            .contains("工具参数")
+    );
     assert_eq!(agent.history().len(), 1);
     server.join().unwrap();
 }
@@ -409,8 +488,8 @@ fn valid_single_call_preserves_id_name_and_arguments() {
         Duration::ZERO,
     );
     assert!(
-        matches!(client(&endpoint).chat(&history()), Ok(ModelReply::ToolCall(call))
-        if call.id == "remote_call" && call.name == "add" && call.args == vec![-2, 3])
+        matches!(client(&endpoint).chat(&history()), Ok(ModelReply::ToolCalls(calls))
+        if calls.len() == 1 && calls[0].id == "remote_call" && calls[0].name == "add" && calls[0].args == vec![-2, 3])
     );
     server.join().unwrap();
 }

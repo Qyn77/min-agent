@@ -119,12 +119,12 @@ fn request_body(model: &str, history: &[HistoryEntry]) -> Value {
         HistoryEntry::ModelReply(ModelReply::Text(text)) => {
             json!({"role":"assistant", "content":text})
         }
-        HistoryEntry::ModelReply(ModelReply::ToolCall(call)) => json!({
+        HistoryEntry::ModelReply(ModelReply::ToolCalls(calls)) => json!({
             "role":"assistant", "content":null,
-            "tool_calls":[{"id":call.id, "type":"function", "function":{
+            "tool_calls":calls.iter().map(|call| json!({"id":call.id, "type":"function", "function":{
                 "name":call.name,
                 "arguments":tools::arguments_json(&call.args).to_string(),
-            }}],
+            }})).collect::<Vec<Value>>(),
         }),
         HistoryEntry::ToolResult(result) => json!({
             "role":"tool", "tool_call_id":result.call_id,
@@ -184,27 +184,28 @@ fn parse_reply(response: ChatResponse) -> Result<ModelReply, String> {
     if message.role != "assistant" {
         return Err("DeepSeek 响应角色不是 assistant".into());
     }
-    let mut tool_calls = message.tool_calls.unwrap_or_default();
+    let tool_calls = message.tool_calls.unwrap_or_default();
     if !tool_calls.is_empty() {
         if choice.finish_reason != "tool_calls" {
             return Err("工具调用响应未正常结束".into());
         }
-        if tool_calls.len() != 1 {
-            return Err("当前教学版本每条回复仅支持一个工具调用，未执行任何调用".into());
-        }
-        let call = tool_calls.remove(0);
-        if call.id.trim().is_empty()
-            || call.function.name.trim().is_empty()
-            || call.kind != "function"
-        {
-            return Err("工具调用的 ID、名称或类型无效".into());
-        }
-        let args = tools::parse_arguments(&call.function.arguments)?;
-        return Ok(ModelReply::ToolCall(ToolCall {
-            id: call.id,
-            name: call.function.name,
-            args,
-        }));
+        // 完整解析整批后才交给 Agent；任一参数无效时不会执行前面的调用。
+        let calls: Vec<ToolCall> = tool_calls
+            .into_iter()
+            .map(|call| {
+                if call.kind != "function" {
+                    return Err("工具调用类型无效".into());
+                }
+                let args = tools::parse_arguments(&call.function.arguments)?;
+                Ok(ToolCall {
+                    id: call.id,
+                    name: call.function.name,
+                    args,
+                })
+            })
+            .collect::<Result<_, String>>()?;
+        tools::validate_calls(&calls)?;
+        return Ok(ModelReply::ToolCalls(calls));
     }
     if choice.finish_reason != "stop" {
         return Err("模型未正常生成最终回答，可能达到输出上限或响应不完整".into());

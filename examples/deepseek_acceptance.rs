@@ -17,20 +17,21 @@ fn check_tool_call() -> Result<(), String> {
     match history {
         [
             HistoryEntry::Message(user),
-            HistoryEntry::ModelReply(ModelReply::ToolCall(call)),
+            HistoryEntry::ModelReply(ModelReply::ToolCalls(calls)),
             HistoryEntry::ToolResult(result),
             HistoryEntry::ModelReply(ModelReply::Text(text)),
         ] if matches!(user.role, Role::User)
-            && call.name == "add"
-            && (call.args == vec![173, 268] || call.args == vec![268, 173])
-            && !call.id.trim().is_empty()
-            && call.id == result.call_id
+            && calls.len() == 1
+            && calls[0].name == "add"
+            && (calls[0].args == vec![173, 268] || calls[0].args == vec![268, 173])
+            && !calls[0].id.trim().is_empty()
+            && calls[0].id == result.call_id
             && result.outcome == Ok(441)
             && text == &answer
             && !text.trim().is_empty() =>
         {
-            println!("通过：模型请求 add，参数为 {:?}", call.args);
-            println!("通过：请求与结果 ID 均为 {}，实际结果为 441", call.id);
+            println!("通过：模型请求 add，参数为 {:?}", calls[0].args);
+            println!("通过：请求与结果 ID 均为 {}，实际结果为 441", calls[0].id);
             println!("模型最终回答：{answer}");
             Ok(())
         }
