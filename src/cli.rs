@@ -1,7 +1,25 @@
 //! 终端输入输出与会话选择；可用假模型和内存输入输出进行验收。
 
-use crate::{agent::Agent, events::AgentEvent, llm::LanguageModel, session::SessionStore};
+use crate::{
+    agent::Agent,
+    events::AgentEvent,
+    llm::LanguageModel,
+    message::HistoryEntry,
+    session::{SessionMetadata, SessionStore},
+};
 use std::io::{BufRead, Write};
+
+fn save_current(
+    store: &SessionStore,
+    current: &mut SessionMetadata,
+    history: &[HistoryEntry],
+    dirty: &mut bool,
+) -> Result<(), String> {
+    // 赋值与清除标记都在文件保存成功后发生。
+    *current = store.save(&current.id, history)?;
+    *dirty = false;
+    Ok(())
+}
 
 /// 返回 I/O 或模型错误；本地命令失败时打印原因，继续当前会话。
 pub fn run_chat<M: LanguageModel>(
@@ -17,18 +35,22 @@ pub fn run_chat<M: LanguageModel>(
     let mut current = store.create("新会话")?.metadata;
     let mut dirty = false;
     let io_error = |error: std::io::Error| error.to_string();
-    writeln!(output, "DeepSeek 终端聊天：/new 名称，/sessions 列表，/switch ID，/save 保存，/load 导入旧存档，/clear 新会话，/exit 退出。\n当前会话：{}（{}）", current.name, current.id).map_err(io_error)?;
+    writeln!(output, "DeepSeek 终端聊天：/new 名称，/sessions 列表，/switch ID，/save 保存，/load 导入旧存档，/clear 新会话，/exit 退出。完整回答后自动保存。\n当前会话：{}（{}）", current.name, current.id).map_err(io_error)?;
     loop {
         write!(output, "你：").map_err(io_error)?;
         output.flush().map_err(io_error)?;
         let mut line = String::new();
         if input.read_line(&mut line).map_err(io_error)? == 0 {
             if dirty {
-                writeln!(
-                    output,
-                    "输入已结束：当前会话有未保存内容，磁盘上保留的是上次保存的历史。"
-                )
-                .map_err(io_error)?;
+                // EOF 无法继续等待命令：再尝试一次，失败则返回明确错误。
+                save_current(&store, &mut current, agent.history(), &mut dirty).map_err(
+                    |error| {
+                        format!(
+                            "输入已结束，会话 {} 仍有未保存内容，磁盘保留上次存档：{error}",
+                            current.id
+                        )
+                    },
+                )?;
             }
             break;
         }
@@ -40,16 +62,19 @@ pub fn run_chat<M: LanguageModel>(
             let (command, argument) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
             let argument = argument.trim();
             let result: Result<String, String> = (|| {
-                match command {
-                    "/new" | "/clear" | "/switch" | "/load" | "/exit" if dirty => {
-                        return Err("当前会话有未保存内容，请先 /save，再切换或退出".into());
-                    }
-                    _ => {}
+                let leaving = match command {
+                    "/new" | "/switch" => !argument.is_empty(),
+                    "/clear" | "/load" | "/exit" => argument.is_empty(),
+                    _ => false,
+                };
+                if leaving && dirty {
+                    save_current(&store, &mut current, agent.history(), &mut dirty).map_err(
+                        |error| format!("保存失败，已保留当前会话，请修复后 /save 重试：{error}"),
+                    )?;
                 }
                 match command {
                     "/save" if argument.is_empty() => {
-                        current = store.save(&current.id, agent.history())?;
-                        dirty = false;
+                        save_current(&store, &mut current, agent.history(), &mut dirty)?;
                         Ok(format!("已保存：{}（{}）", current.name, current.id))
                     }
                     "/sessions" if argument.is_empty() => {
@@ -115,10 +140,15 @@ pub fn run_chat<M: LanguageModel>(
                 },
             };
         });
-        event_output.map_err(io_error)?;
         let answer = answer?;
         dirty = true;
+        // 仅保存完整回答；优先落盘，即使随后终端输出失败，历史也已保存。
+        let saved = save_current(&store, &mut current, agent.history(), &mut dirty);
+        event_output.map_err(io_error)?;
         writeln!(output, "助手：{answer}").map_err(io_error)?;
+        if let Err(error) = saved {
+            writeln!(output, "自动保存失败（会话 {}）：{error}。当前历史仍在内存中，请修复后 /save 重试；切换或退出前也会重试。", current.id).map_err(io_error)?;
+        }
     }
     Ok(())
 }

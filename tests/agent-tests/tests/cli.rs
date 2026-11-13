@@ -2,11 +2,12 @@ use rust_mini_agent::{
     agent::Agent,
     cli::run_chat,
     llm::{FakeLlm, LanguageModel},
-    message::{HistoryEntry, Message, ModelReply, Role},
+    message::{HistoryEntry, Message, ModelReply, Role, ToolCall},
     session::{self, SessionStore},
 };
 use std::{
     fs,
+    io::{self, BufRead, Cursor, Read},
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -69,7 +70,7 @@ fn command_flow_switches_saved_histories_without_mixing_context() {
     let output = chat(
         &dir,
         &format!(
-            "/switch {}\n苹果\n/save\n/switch {}\n香蕉\n/save\n/switch {}\n继续\n/save\n/sessions\n/exit\n",
+            "/switch {}\n苹果\n/switch {}\n香蕉\n/switch {}\n继续\n/sessions\n/exit\n",
             a.metadata.id, b.metadata.id, a.metadata.id
         ),
     );
@@ -80,43 +81,62 @@ fn command_flow_switches_saved_histories_without_mixing_context() {
     assert_eq!(dir.store().load(&a.metadata.id).unwrap().history.len(), 4);
     assert_eq!(dir.store().load(&b.metadata.id).unwrap().history.len(), 2);
     // 新进程式入口仍然能选出旧会话并继续。
-    let restarted = chat(
-        &dir,
-        &format!("/switch {}\n重启\n/save\n/exit\n", a.metadata.id),
-    );
+    let restarted = chat(&dir, &format!("/switch {}\n重启\n/exit\n", a.metadata.id));
     assert!(restarted.contains("助手：苹果、继续、重启"));
 }
 
 #[test]
-fn dirty_history_blocks_switch_new_clear_load_and_exit_until_saved() {
+fn completed_answers_save_before_new_clear_load_and_exit() {
     let dir = TestDir::new();
     let output = chat(
         &dir,
-        "问题\n/new B\n/switch missing\n/clear\n/load\n/exit\n继续\n/save\n/new B\n新问题\n/save\n/exit\n",
+        "/new A\n问题\n/new B\n新问题\n/clear\n清空后\n/exit\n",
     );
-    assert_eq!(output.matches("请先 /save").count(), 5);
-    assert!(output.contains("助手：问题、继续"));
-    assert!(output.contains("助手：新问题\n"));
+    assert!(!output.contains("命令失败"));
+    assert!(!output.contains("自动保存失败"));
     let sessions = dir.store().list().unwrap();
-    assert_eq!(sessions.len(), 2);
-    assert!(sessions.iter().any(|item| item.name == "B"));
+    assert_eq!(sessions.len(), 4);
+    for name in ["A", "B"] {
+        let item = sessions.iter().find(|item| item.name == name).unwrap();
+        assert_eq!(dir.store().load(&item.id).unwrap().history.len(), 2);
+    }
+    assert_eq!(
+        sessions
+            .iter()
+            .filter(|item| !dir.store().load(&item.id).unwrap().history.is_empty())
+            .count(),
+        3
+    );
 }
 
 #[test]
-fn failed_save_keeps_dirty_history_and_does_not_switch() {
+fn failed_auto_save_blocks_every_leaving_command_and_eof_reports_error() {
     let dir = TestDir::new();
     let a = dir.store().create("A").unwrap();
+    let b = dir.store().create("B").unwrap();
     let path = dir.0.join(format!("{}.json", a.metadata.id));
     let before = fs::read(&path).unwrap();
     let temp = path.with_extension("json.tmp");
     fs::write(&temp, "keep").unwrap();
-    let output = chat(
-        &dir,
-        &format!("/switch {}\n问题\n/save\n/new B\n", a.metadata.id),
+    let mut output = Vec::new();
+    let input = format!(
+        "/switch {}\n问题\n/save\n/new C\n/switch {}\n/clear\n/load\n/exit\n继续\n/sessions\n",
+        a.metadata.id, b.metadata.id
     );
-    assert!(output.contains("无法创建会话临时文件"));
-    assert!(output.contains("请先 /save"));
-    assert!(output.contains("当前会话有未保存内容，磁盘上保留的是上次保存的历史"));
+    let error = run_chat(
+        input.as_bytes(),
+        &mut output,
+        Agent::new(ContextModel, 2),
+        dir.store(),
+    )
+    .unwrap_err();
+    let output = String::from_utf8(output).unwrap();
+    assert_eq!(output.matches("自动保存失败").count(), 2);
+    assert_eq!(output.matches("保存失败，已保留当前会话").count(), 5);
+    assert!(output.contains("助手：问题、继续"));
+    assert!(output.contains("当前会话有未保存内容。"));
+    assert!(error.contains("输入已结束"));
+    assert!(error.contains(&a.metadata.id));
     assert_eq!(fs::read(path).unwrap(), before);
     assert_eq!(fs::read_to_string(temp).unwrap(), "keep");
     assert!(
@@ -124,8 +144,9 @@ fn failed_save_keeps_dirty_history_and_does_not_switch() {
             .list()
             .unwrap()
             .iter()
-            .any(|item| item.name == "B")
+            .any(|item| item.name == "C")
     );
+    assert!(dir.store().load(&b.metadata.id).unwrap().history.is_empty());
 }
 
 #[test]
@@ -152,7 +173,7 @@ fn legacy_load_imports_and_continues_without_changing_original() {
     let path = dir.0.join("current.json");
     session::save(&path, &history).unwrap();
     let before = fs::read(&path).unwrap();
-    let output = chat(&dir, "/load\n新问题\n/save\n/exit\n");
+    let output = chat(&dir, "/load\n新问题\n/exit\n");
     assert!(output.contains("助手：旧问题、新问题"));
     assert_eq!(fs::read(path).unwrap(), before);
     let imported = dir
@@ -193,4 +214,132 @@ fn listing_is_sorted_ignores_legacy_and_temp_but_reports_corruption() {
     );
     assert!(output.contains("无法列出会话 broken"));
     assert!(output.contains("助手：问题"));
+}
+
+// 在读取第 4 条命令前修复临时文件占用，避免线程竞争和 sleep。
+struct RepairingInput {
+    inner: Cursor<Vec<u8>>,
+    temp: PathBuf,
+    lines: usize,
+}
+impl Read for RepairingInput {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.inner.read(buffer)
+    }
+}
+impl BufRead for RepairingInput {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        self.inner.fill_buf()
+    }
+    fn consume(&mut self, amount: usize) {
+        self.inner.consume(amount);
+    }
+    fn read_line(&mut self, buffer: &mut String) -> io::Result<usize> {
+        self.lines += 1;
+        if self.lines == 4 {
+            fs::remove_file(&self.temp)?;
+        }
+        self.inner.read_line(buffer)
+    }
+}
+
+#[test]
+fn repaired_storage_retries_before_switch_new_clear_load_exit_save_and_eof() {
+    for command in ["switch", "new", "clear", "load", "exit", "save", "eof"] {
+        let dir = TestDir::new();
+        let a = dir.store().create("A").unwrap();
+        let b = dir.store().create("B").unwrap();
+        session::save(dir.0.join("current.json"), &[]).unwrap();
+        let temp = dir.0.join(format!("{}.json.tmp", a.metadata.id));
+        fs::write(&temp, "busy").unwrap();
+        let ending = match command {
+            "switch" => format!("/switch {}\n/sessions\n/exit\n", b.metadata.id),
+            "new" => "/new C\n/sessions\n/exit\n".into(),
+            "eof" => String::new(),
+            other => format!("/{other}\n/sessions\n/exit\n"),
+        };
+        let input = RepairingInput {
+            inner: Cursor::new(
+                format!("/switch {}\n问题\n/sessions\n{ending}", a.metadata.id).into_bytes(),
+            ),
+            temp,
+            lines: 0,
+        };
+        let mut output = Vec::new();
+        run_chat(input, &mut output, Agent::new(ContextModel, 2), dir.store()).unwrap();
+        let output = String::from_utf8(output).unwrap();
+        assert_eq!(output.matches("自动保存失败").count(), 1, "{command}");
+        assert!(!output.contains("命令失败"), "{command}: {output}");
+        assert_eq!(
+            output.matches("当前会话有未保存内容。").count(),
+            1,
+            "{command}"
+        );
+        let history = dir.store().load(&a.metadata.id).unwrap().history;
+        assert_eq!(history.len(), 2, "{command}");
+        assert!(matches!(&history[0], HistoryEntry::Message(message) if message.content == "问题"));
+    }
+}
+
+#[test]
+fn model_error_keeps_the_last_complete_turn_on_disk() {
+    let dir = TestDir::new();
+    let mut output = Vec::new();
+    let error = run_chat(
+        "第一问\n第二问\n".as_bytes(),
+        &mut output,
+        Agent::new(FakeLlm::new(vec![ModelReply::Text("完整回答".into())]), 2),
+        dir.store(),
+    )
+    .unwrap_err();
+    assert_eq!(error, "没有消息");
+    let sessions = dir.store().list().unwrap();
+    assert_eq!(sessions.len(), 1);
+    let history = dir.store().load(&sessions[0].id).unwrap().history;
+    assert_eq!(history.len(), 2);
+    assert!(matches!(&history[0], HistoryEntry::Message(message) if message.content == "第一问"));
+    assert!(
+        matches!(&history[1], HistoryEntry::ModelReply(ModelReply::Text(text)) if text == "完整回答")
+    );
+}
+
+#[test]
+fn tool_batch_results_are_auto_saved_as_a_complete_turn_at_eof() {
+    let dir = TestDir::new();
+    let replies = vec![
+        ModelReply::ToolCalls(vec![
+            ToolCall {
+                id: "ok".into(),
+                name: "add".into(),
+                args: vec![2, 3],
+            },
+            ToolCall {
+                id: "failed".into(),
+                name: "unknown".into(),
+                args: vec![1, 2],
+            },
+        ]),
+        ModelReply::Text("加法成功，另一个工具不可用".into()),
+    ];
+    let mut output = Vec::new();
+    run_chat(
+        "计算\n".as_bytes(),
+        &mut output,
+        Agent::new(FakeLlm::new(replies), 2),
+        dir.store(),
+    )
+    .unwrap();
+    let sessions = dir.store().list().unwrap();
+    let history = dir.store().load(&sessions[0].id).unwrap().history;
+    assert_eq!(history.len(), 5);
+    assert!(
+        matches!(&history[2], HistoryEntry::ToolResult(result) if result.call_id == "ok" && result.outcome == Ok(5))
+    );
+    assert!(
+        matches!(&history[3], HistoryEntry::ToolResult(result) if result.call_id == "failed" && result.outcome == Err("未知工具".into()))
+    );
+    let output = String::from_utf8(output).unwrap();
+    assert!(output.contains("[工具结果] 5"));
+    assert!(output.contains("[工具失败] 未知工具"));
+    assert!(!output.contains("自动保存失败"));
 }
