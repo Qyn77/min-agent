@@ -10,7 +10,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -86,7 +86,7 @@ impl SessionStore {
         Ok(sessions)
     }
 
-    /// 保留旧文件，将版本 1 存档导入为具有新 ID 的独立会话。
+    /// 保留旧文件，将单会话存档导入为具有新 ID 的独立会话。
     pub fn import_legacy(
         &self,
         path: impl AsRef<Path>,
@@ -138,7 +138,7 @@ impl SessionStore {
         let bytes = fs::read(self.path(id)?).map_err(|_| "无法读取指定会话")?;
         let session: StoredSession =
             serde_json::from_slice(&bytes).map_err(|_| "会话存档 JSON 格式无效")?;
-        if session.version != VERSION {
+        if !matches!(session.version, 2 | VERSION) {
             return Err("会话存档版本不支持".into());
         }
         if session.metadata.id != id

@@ -311,12 +311,12 @@ fn tool_batch_results_are_auto_saved_as_a_complete_turn_at_eof() {
             ToolCall {
                 id: "ok".into(),
                 name: "add".into(),
-                args: vec![2, 3],
+                args: serde_json::json!({"a":2,"b":3}),
             },
             ToolCall {
                 id: "failed".into(),
                 name: "unknown".into(),
-                args: vec![1, 2],
+                args: serde_json::json!({"a":1,"b":2}),
             },
         ]),
         ModelReply::Text("加法成功，另一个工具不可用".into()),
@@ -333,7 +333,7 @@ fn tool_batch_results_are_auto_saved_as_a_complete_turn_at_eof() {
     let history = dir.store().load(&sessions[0].id).unwrap().history;
     assert_eq!(history.len(), 5);
     assert!(
-        matches!(&history[2], HistoryEntry::ToolResult(result) if result.call_id == "ok" && result.outcome == Ok(5))
+        matches!(&history[2], HistoryEntry::ToolResult(result) if result.call_id == "ok" && result.outcome == Ok(serde_json::json!(5)))
     );
     assert!(
         matches!(&history[3], HistoryEntry::ToolResult(result) if result.call_id == "failed" && result.outcome == Err("未知工具".into()))

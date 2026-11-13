@@ -11,22 +11,23 @@ fn calls() -> Vec<ToolCall> {
         ToolCall {
             id: "a".into(),
             name: "add".into(),
-            args: vec![12, 8],
+            args: serde_json::json!({"a":12,"b":8}),
         },
         ToolCall {
             id: "b".into(),
             name: "subtract".into(),
-            args: vec![30, 7],
+            args: serde_json::json!({"a":30,"b":7}),
         },
     ]
 }
 
 fn record(event: AgentEvent<'_>, output: &mut Vec<String>) {
     output.push(match event {
-        AgentEvent::ToolStarted(call) => format!("start:{}:{}:{:?}", call.id, call.name, call.args),
-        AgentEvent::ToolFinished(result) => {
-            format!("finish:{}:{:?}", result.call_id, result.outcome)
-        }
+        AgentEvent::ToolStarted(call) => format!("start:{}:{}:{}", call.id, call.name, call.args),
+        AgentEvent::ToolFinished(result) => match &result.outcome {
+            Ok(value) => format!("finish:{}:Ok({value})", result.call_id),
+            Err(error) => format!("finish:{}:Err({error:?})", result.call_id),
+        },
     });
 }
 
@@ -47,26 +48,26 @@ fn batch_events_are_ordered_and_correspond_to_recorded_results() {
     assert_eq!(
         events,
         [
-            "start:a:add:[12, 8]",
+            r#"start:a:add:{"a":12,"b":8}"#,
             "finish:a:Ok(20)",
-            "start:b:subtract:[30, 7]",
+            r#"start:b:subtract:{"a":30,"b":7}"#,
             "finish:b:Ok(23)"
         ]
     );
     assert_eq!(agent.history().len(), 5);
     session::validate_history(agent.history()).unwrap();
     assert!(
-        matches!(&agent.history()[2], HistoryEntry::ToolResult(result) if result.call_id == "a" && result.outcome == Ok(20))
+        matches!(&agent.history()[2], HistoryEntry::ToolResult(result) if result.call_id == "a" && result.outcome == Ok(serde_json::json!(20)))
     );
     assert!(
-        matches!(&agent.history()[3], HistoryEntry::ToolResult(result) if result.call_id == "b" && result.outcome == Ok(23))
+        matches!(&agent.history()[3], HistoryEntry::ToolResult(result) if result.call_id == "b" && result.outcome == Ok(serde_json::json!(23)))
     );
 }
 
 #[test]
 fn failure_event_is_emitted_and_remaining_tools_still_run() {
     let mut batch = calls();
-    batch[0].args = vec![i64::MAX, 1];
+    batch[0].args = serde_json::json!({"a":i64::MAX,"b":1});
     let mut agent = Agent::new(
         FakeLlm::new(vec![
             ModelReply::ToolCalls(batch),
@@ -81,7 +82,7 @@ fn failure_event_is_emitted_and_remaining_tools_still_run() {
     );
     assert_eq!(events.len(), 4);
     assert_eq!(events[1], "finish:a:Err(\"整数溢出\")");
-    assert_eq!(events[2], "start:b:subtract:[30, 7]");
+    assert_eq!(events[2], r#"start:b:subtract:{"a":30,"b":7}"#);
     assert_eq!(events[3], "finish:b:Ok(23)");
     session::validate_history(agent.history()).unwrap();
 }

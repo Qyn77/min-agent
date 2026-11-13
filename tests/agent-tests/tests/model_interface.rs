@@ -18,7 +18,7 @@ impl LanguageModel for HistoryCheckingModel {
                 Ok(ModelReply::ToolCalls(vec![ToolCall {
                     id: "interface_call".into(),
                     name: "add".into(),
-                    args: vec![4, 5],
+                    args: serde_json::json!({"a":4,"b":5}),
                 }]))
             }
             2 => {

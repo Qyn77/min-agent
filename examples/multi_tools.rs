@@ -34,12 +34,16 @@ fn run() -> Result<(), String> {
         }
         match call.name.as_str() {
             "add"
-                if (call.args == vec![12, 8] || call.args == vec![8, 12])
-                    && result.outcome == Ok(20) =>
+                if (call.args == serde_json::json!({"a":12,"b":8})
+                    || call.args == serde_json::json!({"a":8,"b":12}))
+                    && result.outcome == Ok(serde_json::json!(20)) =>
             {
                 seen_add = true
             }
-            "subtract" if call.args == vec![30, 7] && result.outcome == Ok(23) => {
+            "subtract"
+                if call.args == serde_json::json!({"a":30,"b":7})
+                    && result.outcome == Ok(serde_json::json!(23)) =>
+            {
                 seen_subtract = true
             }
             _ => return Err("工具、参数或实际执行结果不符合预期".into()),

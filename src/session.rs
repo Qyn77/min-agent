@@ -15,7 +15,7 @@ mod store;
 pub use store::{SessionMetadata, SessionStore, StoredSession};
 
 pub const DEFAULT_PATH: &str = ".sessions/current.json";
-const VERSION: u32 = 1;
+const VERSION: u32 = 3;
 
 #[derive(Serialize)]
 struct SavedSession<'a> {
@@ -77,7 +77,7 @@ pub fn load(path: impl AsRef<Path>) -> Result<Vec<HistoryEntry>, String> {
     let bytes = fs::read(path).map_err(|_| "无法读取会话存档，请先 /save 或检查文件权限")?;
     let saved: LoadedSession =
         serde_json::from_slice(&bytes).map_err(|_| "会话存档 JSON 格式无效")?;
-    if saved.version != VERSION {
+    if !matches!(saved.version, 1 | VERSION) {
         return Err("会话存档版本不支持".into());
     }
     validate_history(&saved.history)?;
@@ -104,8 +104,8 @@ pub fn validate_history(history: &[HistoryEntry]) -> Result<(), String> {
                     validate_calls(calls)?;
                     index += 1;
                     for call in calls {
-                        if call.args.len() != 2 {
-                            return Err("存档工具参数必须包含两个整数".into());
+                        if !call.args.is_object() {
+                            return Err("存档工具参数必须是 JSON 对象".into());
                         }
                         match history.get(index) {
                             Some(HistoryEntry::ToolResult(result)) if result.call_id == call.id => {

@@ -123,7 +123,7 @@ fn request_body(model: &str, history: &[HistoryEntry]) -> Value {
             "role":"assistant", "content":null,
             "tool_calls":calls.iter().map(|call| json!({"id":call.id, "type":"function", "function":{
                 "name":call.name,
-                "arguments":tools::arguments_json(&call.args).to_string(),
+                "arguments":call.args.to_string(),
             }})).collect::<Vec<Value>>(),
         }),
         HistoryEntry::ToolResult(result) => json!({
@@ -196,7 +196,7 @@ fn parse_reply(response: ChatResponse) -> Result<ModelReply, String> {
                 if call.kind != "function" {
                     return Err("工具调用类型无效".into());
                 }
-                let args = tools::parse_arguments(&call.function.arguments)?;
+                let args = tools::parse_arguments(&call.function.name, &call.function.arguments)?;
                 Ok(ToolCall {
                     id: call.id,
                     name: call.function.name,

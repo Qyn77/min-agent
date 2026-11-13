@@ -20,7 +20,7 @@ fn main() {
         ModelReply::ToolCalls(vec![ToolCall {
             id: String::from("call_demo"),
             name: String::from("add"),
-            args: vec![2, 3],
+            args: serde_json::json!({"a":2,"b":3}),
         }]),
         ModelReply::Text(String::from("计算结果是 5")),
     ];
@@ -51,41 +51,41 @@ fn main() {
         }
     }
 
-    match execute("add", &[0, 1]) {
+    match execute("add", &serde_json::json!({"a":0,"b": 1})) {
         Ok(msg) => println!("工具调用结果为：{:?}", msg),
         Err(e) => println!("出错了：{:?}", e),
     }
-    match execute("add", &[2, 3]) {
+    match execute("add", &serde_json::json!({"a":2,"b": 3})) {
         Ok(msg) => println!("工具调用结果为：{:?}", msg), // 预期: Ok(5)
         Err(e) => println!("出错了：{:?}", e),
     }
 
-    match execute("add", &[-2, 3]) {
+    match execute("add", &serde_json::json!({"a":-2,"b": 3})) {
         Ok(msg) => println!("工具调用结果为：{:?}", msg), // 预期: Ok(1)
         Err(e) => println!("出错了：{:?}", e),
     }
 
-    match execute("unknown", &[2, 3]) {
+    match execute("unknown", &serde_json::json!({"a":2,"b": 3})) {
         Ok(msg) => println!("工具调用结果为：{:?}", msg), // 预期: 未知工具错误
         Err(e) => println!("出错了：{:?}", e),
     }
 
-    match execute("add", &[2]) {
+    match execute("add", &serde_json::json!([2])) {
         Ok(msg) => println!("工具调用结果为：{:?}", msg), // 预期: 参数数量错误
         Err(e) => println!("出错了：{:?}", e),
     }
 
-    match execute("add", &[]) {
+    match execute("add", &serde_json::json!([])) {
         Ok(msg) => println!("工具调用结果为：{:?}", msg), // 预期: 参数数量错误，无越界 panic
         Err(e) => println!("出错了：{:?}", e),
     }
 
-    match execute("add", &[2, 3, 4]) {
+    match execute("add", &serde_json::json!([2, 3, 4])) {
         Ok(msg) => println!("工具调用结果为：{:?}", msg), // 预期: 参数数量错误
         Err(e) => println!("出错了：{:?}", e),
     }
 
-    match execute("add", &[i64::MAX, 1]) {
+    match execute("add", &serde_json::json!({"a":i64::MAX,"b": 1})) {
         Ok(msg) => println!("工具调用结果为：{:?}", msg), // 预期: 溢出错误，无 panic
         Err(e) => println!("出错了：{:?}", e),
     }
@@ -95,22 +95,22 @@ fn main() {
         ToolCall {
             id: String::from("call_1"),
             name: String::from("add"),
-            args: vec![2, 3],
+            args: serde_json::json!({"a":2,"b":3}),
         },
         ToolCall {
             id: String::from("call_2"),
             name: String::from("unknown"),
-            args: vec![2, 3],
+            args: serde_json::json!({"a":2,"b":3}),
         },
         ToolCall {
             id: String::from("call_3"),
             name: String::from("add"),
-            args: vec![2],
+            args: serde_json::json!({"a":2}),
         },
         ToolCall {
             id: String::from("call_4"),
             name: String::from("add"),
-            args: vec![i64::MAX, 1],
+            args: serde_json::json!({"a":i64::MAX,"b":1}),
         },
     ];
 

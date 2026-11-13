@@ -144,7 +144,7 @@ fn real_http_adapter_round_trips_tool_request_and_result() {
         json!({"role":"user","content":"计算 17 + 26"})
     );
     assert_eq!(requests[0]["tools"][0]["function"]["name"], "add");
-    assert_eq!(requests[0]["tools"].as_array().unwrap().len(), 2);
+    assert_eq!(requests[0]["tools"].as_array().unwrap().len(), 10);
     assert_eq!(requests[0]["tools"][1]["function"]["name"], "subtract");
     assert_eq!(
         requests[0]["tools"][0]["function"]["parameters"]["required"],
@@ -489,7 +489,136 @@ fn valid_single_call_preserves_id_name_and_arguments() {
     );
     assert!(
         matches!(client(&endpoint).chat(&history()), Ok(ModelReply::ToolCalls(calls))
-        if calls.len() == 1 && calls[0].id == "remote_call" && calls[0].name == "add" && calls[0].args == vec![-2, 3])
+        if calls.len() == 1 && calls[0].id == "remote_call" && calls[0].name == "add" && calls[0].args == serde_json::json!({"a":-2,"b":3}))
     );
+    server.join().unwrap();
+}
+
+struct FileWorkspace(std::path::PathBuf);
+impl FileWorkspace {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "rust-mini-agent-wire-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+impl Drop for FileWorkspace {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn http_file_write_read_and_edit_return_structured_results_with_matching_ids() {
+    let dir = FileWorkspace::new();
+    let wire = |id: &str, name: &str, args: Value| json!({"id":id,"type":"function","function":{"name":name,"arguments":args.to_string()}});
+    let (endpoint, server) = server(
+        vec![
+            (
+                200,
+                reply(
+                    Value::Null,
+                    json!([wire(
+                        "w",
+                        "write_file",
+                        json!({"path":"note.txt","content":"hello Rust"})
+                    )]),
+                    "tool_calls",
+                ),
+            ),
+            (
+                200,
+                reply(
+                    Value::Null,
+                    json!([wire("r", "read_file", json!({"path":"note.txt"}))]),
+                    "tool_calls",
+                ),
+            ),
+            (
+                200,
+                reply(
+                    Value::Null,
+                    json!([wire(
+                        "e",
+                        "edit_file",
+                        json!({"path":"note.txt","old_text":"Rust","new_text":"Agent"})
+                    )]),
+                    "tool_calls",
+                ),
+            ),
+            (200, reply(json!("已修改"), json!([]), "stop")),
+        ],
+        Duration::ZERO,
+    );
+    let mut agent = Agent::with_tools(
+        client(&endpoint),
+        4,
+        rust_mini_agent::tools::ToolExecutor::new(&dir.0),
+    );
+    assert_eq!(
+        agent.run("创建笔记，再读取并修改".into()).unwrap(),
+        "已修改"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("note.txt")).unwrap(),
+        "hello Agent"
+    );
+    let requests = server.join().unwrap();
+    let messages = requests[3]["messages"].as_array().unwrap();
+    for (index, id) in [(3, "w"), (5, "r"), (7, "e")] {
+        assert_eq!(messages[index]["tool_call_id"], id);
+    }
+    let read: Value = serde_json::from_str(messages[5]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(read["result"]["content"], "hello Rust");
+    let edit: Value = serde_json::from_str(messages[7]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(edit["result"]["replacements"], 1);
+    assert_eq!(
+        serde_json::from_str::<Value>(
+            messages[2]["tool_calls"][0]["function"]["arguments"]
+                .as_str()
+                .unwrap()
+        )
+        .unwrap(),
+        json!({"path":"note.txt","content":"hello Rust"})
+    );
+}
+
+#[test]
+fn malformed_second_file_call_prevents_the_first_write() {
+    let dir = FileWorkspace::new();
+    let (endpoint, server) = server(
+        vec![(
+            200,
+            reply(
+                Value::Null,
+                json!([
+                    {"id":"w","type":"function","function":{"name":"write_file","arguments":r#"{"path":"note.txt","content":"must not write"}"#}},
+                    {"id":"e","type":"function","function":{"name":"edit_file","arguments":r#"{"path":"note.txt","old_text":7,"new_text":"bad"}"#}}
+                ]),
+                "tool_calls",
+            ),
+        )],
+        Duration::ZERO,
+    );
+    let mut agent = Agent::with_tools(
+        client(&endpoint),
+        2,
+        rust_mini_agent::tools::ToolExecutor::new(&dir.0),
+    );
+    assert!(
+        agent
+            .run("修改文件".into())
+            .unwrap_err()
+            .contains("工具参数")
+    );
+    assert!(!dir.0.join("note.txt").exists());
+    assert_eq!(agent.history().len(), 1);
     server.join().unwrap();
 }

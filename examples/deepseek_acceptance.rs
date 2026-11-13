@@ -23,10 +23,11 @@ fn check_tool_call() -> Result<(), String> {
         ] if matches!(user.role, Role::User)
             && calls.len() == 1
             && calls[0].name == "add"
-            && (calls[0].args == vec![173, 268] || calls[0].args == vec![268, 173])
+            && (calls[0].args == serde_json::json!({"a":173,"b":268})
+                || calls[0].args == serde_json::json!({"a":268,"b":173}))
             && !calls[0].id.trim().is_empty()
             && calls[0].id == result.call_id
-            && result.outcome == Ok(441)
+            && result.outcome == Ok(serde_json::json!(441))
             && text == &answer
             && !text.trim().is_empty() =>
         {

@@ -1,5 +1,6 @@
 /target/
 /.sessions/
+/workspace/
 .env
 .env.*
 !.env.example

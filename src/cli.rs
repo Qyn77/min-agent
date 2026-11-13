@@ -35,7 +35,7 @@ pub fn run_chat<M: LanguageModel>(
     let mut current = store.create("新会话")?.metadata;
     let mut dirty = false;
     let io_error = |error: std::io::Error| error.to_string();
-    writeln!(output, "DeepSeek 终端聊天：/new 名称，/sessions 列表，/switch ID，/save 保存，/load 导入旧存档，/clear 新会话，/exit 退出。完整回答后自动保存。\n当前会话：{}（{}）", current.name, current.id).map_err(io_error)?;
+    writeln!(output, "DeepSeek 终端聊天：/new 名称，/sessions 列表，/switch ID，/save 保存，/load 导入旧存档，/clear 新会话，/exit 退出。完整回答后自动保存。\n文件工具默认工作目录：workspace/（路径参数相对此目录）。\n当前会话：{}（{}）", current.name, current.id).map_err(io_error)?;
     loop {
         write!(output, "你：").map_err(io_error)?;
         output.flush().map_err(io_error)?;

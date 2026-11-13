@@ -47,17 +47,17 @@ fn completed_history() -> Vec<HistoryEntry> {
                 ToolCall {
                     id: "a".into(),
                     name: "add".into(),
-                    args: vec![12, 8],
+                    args: serde_json::json!({"a":12,"b":8}),
                 },
                 ToolCall {
                     id: "b".into(),
                     name: "subtract".into(),
-                    args: vec![30, 7],
+                    args: serde_json::json!({"a":30,"b":7}),
                 },
                 ToolCall {
                     id: "c".into(),
                     name: "unknown".into(),
-                    args: vec![1, 2],
+                    args: serde_json::json!({"a":1,"b":2}),
                 },
             ]),
             ModelReply::Text("成功 20、23，另一个工具不可用".into()),
@@ -80,16 +80,16 @@ fn file_round_trip_preserves_multi_tool_results_and_errors() {
         serde_json::to_value(&loaded).unwrap()
     );
     assert!(
-        matches!(&loaded[2], HistoryEntry::ToolResult(result) if result.call_id == "a" && result.outcome == Ok(20))
+        matches!(&loaded[2], HistoryEntry::ToolResult(result) if result.call_id == "a" && result.outcome == Ok(serde_json::json!(20)))
     );
     assert!(
-        matches!(&loaded[3], HistoryEntry::ToolResult(result) if result.call_id == "b" && result.outcome == Ok(23))
+        matches!(&loaded[3], HistoryEntry::ToolResult(result) if result.call_id == "b" && result.outcome == Ok(serde_json::json!(23)))
     );
     assert!(
         matches!(&loaded[4], HistoryEntry::ToolResult(result) if result.call_id == "c" && result.outcome == Err("未知工具".into()))
     );
     let file: serde_json::Value = serde_json::from_slice(&fs::read(dir.file()).unwrap()).unwrap();
-    assert_eq!(file["version"], 1);
+    assert_eq!(file["version"], 3);
     assert_eq!(file.as_object().unwrap().len(), 2);
     assert!(file.get("history").is_some());
 }
@@ -102,7 +102,7 @@ impl LanguageModel for RestoredModel {
             matches!(&history[0], HistoryEntry::Message(message) if message.content == "三个工具")
         );
         assert!(
-            matches!(&history[2], HistoryEntry::ToolResult(result) if result.outcome == Ok(20))
+            matches!(&history[2], HistoryEntry::ToolResult(result) if result.outcome == Ok(serde_json::json!(20)))
         );
         assert!(matches!(&history[6], HistoryEntry::Message(message) if message.content == "继续"));
         Ok(ModelReply::Text("已读取恢复的上下文".into()))
@@ -198,14 +198,14 @@ fn incomplete_or_unexpected_message_sequences_are_rejected() {
     extra_result.push(HistoryEntry::ToolResult(
         rust_mini_agent::message::ToolResult {
             call_id: "extra".into(),
-            outcome: Ok(1),
+            outcome: Ok(serde_json::json!(1)),
         },
     ));
     let mut empty_batch = completed_history();
     empty_batch[1] = HistoryEntry::ModelReply(ModelReply::ToolCalls(vec![]));
     let mut bad_args = completed_history();
     if let HistoryEntry::ModelReply(ModelReply::ToolCalls(calls)) = &mut bad_args[1] {
-        calls[0].args.clear();
+        calls[0].args = serde_json::json!([]);
     }
     for history in [
         no_answer,
@@ -349,4 +349,62 @@ fn named_load_rejects_corrupt_metadata_versions_and_history() {
     }
     fs::write(path, "not json").unwrap();
     assert!(store.load(&session.metadata.id).is_err());
+}
+
+#[test]
+fn legacy_versions_with_integer_arrays_load_and_resave_as_json_objects() {
+    let dir = TestDir::new();
+    let mut old_history = serde_json::to_value(completed_history()).unwrap();
+    let calls = old_history[1]["ModelReply"]["ToolCalls"]
+        .as_array_mut()
+        .unwrap();
+    for call in calls {
+        let args = &call["args"];
+        call["args"] = json!([args["a"], args["b"]]);
+    }
+    fs::create_dir_all(dir.file().parent().unwrap()).unwrap();
+    fs::write(
+        dir.file(),
+        json!({"version":1,"history":old_history}).to_string(),
+    )
+    .unwrap();
+    let migrated = session::load(dir.file()).unwrap();
+    assert_eq!(
+        serde_json::to_value(&migrated).unwrap(),
+        serde_json::to_value(completed_history()).unwrap()
+    );
+    // 版本 2 的多会话也原地兼容，读取不修改源文件，保存时升为版本 3。
+    let store = session::SessionStore::new(dir.0.join("sessions"));
+    let saved = store.create("旧版").unwrap();
+    let path = dir.0.join(format!("sessions/{}.json", saved.metadata.id));
+    let mut old: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    old["version"] = json!(2);
+    old["history"] = old_history;
+    fs::write(&path, old.to_string()).unwrap();
+    let before = fs::read(&path).unwrap();
+    let loaded = store.load(&saved.metadata.id).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), before);
+    store.save(&saved.metadata.id, &loaded.history).unwrap();
+    let updated: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(updated["version"], 3);
+    assert_eq!(
+        updated["history"][1]["ModelReply"]["ToolCalls"][0]["args"],
+        json!({"a":12,"b":8})
+    );
+}
+
+#[test]
+fn malformed_legacy_arrays_are_rejected_instead_of_silently_truncated() {
+    let dir = TestDir::new();
+    fs::create_dir_all(dir.file().parent().unwrap()).unwrap();
+    for args in [json!([]), json!([1]), json!([1, 2, 3]), json!([1, "2"])] {
+        let mut history = serde_json::to_value(completed_history()).unwrap();
+        history[1]["ModelReply"]["ToolCalls"][0]["args"] = args;
+        fs::write(
+            dir.file(),
+            json!({"version":1,"history":history}).to_string(),
+        )
+        .unwrap();
+        assert!(session::load(dir.file()).is_err());
+    }
 }

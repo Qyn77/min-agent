@@ -3,20 +3,26 @@
 use crate::events::AgentEvent;
 use crate::llm::LanguageModel;
 use crate::message::{HistoryEntry, Message, ModelReply, Role};
-use crate::tools::{execute_call, validate_calls};
+use crate::tools::{ToolExecutor, validate_calls};
 
 pub struct Agent<M: LanguageModel> {
     model: M,
     history: Vec<HistoryEntry>,
     max_rounds: usize,
+    tools: ToolExecutor,
 }
 
 impl<M: LanguageModel> Agent<M> {
     pub fn new(model: M, max_rounds: usize) -> Self {
+        Self::with_tools(model, max_rounds, ToolExecutor::default())
+    }
+
+    pub fn with_tools(model: M, max_rounds: usize, tools: ToolExecutor) -> Self {
         Self {
             model,
             history: Vec::new(),
             max_rounds,
+            tools,
         }
     }
 
@@ -69,7 +75,7 @@ impl<M: LanguageModel> Agent<M> {
                     // 一条模型消息保存整个请求列表，随后每个调用对应一条结果。
                     for call in calls {
                         on_event(AgentEvent::ToolStarted(&call));
-                        let result = execute_call(call);
+                        let result = self.tools.execute_call(call);
                         on_event(AgentEvent::ToolFinished(&result));
                         // 某个工具失败也记录结果，继续完成其他调用。
                         self.history.push(HistoryEntry::ToolResult(result));

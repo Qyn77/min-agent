@@ -6,7 +6,7 @@ fn call(name: &str) -> ModelReply {
     ModelReply::ToolCalls(vec![ToolCall {
         id: "test_call".to_string(),
         name: name.to_string(),
-        args: vec![2, 3],
+        args: serde_json::json!({"a":2,"b":3}),
     }])
 }
 
@@ -25,7 +25,7 @@ fn executes_tool_and_records_ordered_history() {
         if calls.len() == 1 && calls[0].id == "test_call" && calls[0].name == "add")
     );
     assert!(matches!(&history[2], HistoryEntry::ToolResult(result)
-        if result.call_id == "test_call" && result.outcome == Ok(5)));
+        if result.call_id == "test_call" && result.outcome == Ok(serde_json::json!(5))));
     assert!(
         matches!(&history[3], HistoryEntry::ModelReply(ModelReply::Text(text))
         if text == "结果是 5")
@@ -74,12 +74,12 @@ fn batch() -> Vec<ToolCall> {
         ToolCall {
             id: "add_id".into(),
             name: "add".into(),
-            args: vec![12, 8],
+            args: serde_json::json!({"a":12,"b":8}),
         },
         ToolCall {
             id: "subtract_id".into(),
             name: "subtract".into(),
-            args: vec![30, 7],
+            args: serde_json::json!({"a":30,"b":7}),
         },
     ]
 }
@@ -102,7 +102,7 @@ fn failed_tool_does_not_skip_other_calls_in_the_batch() {
         matches!(&agent.history()[2], HistoryEntry::ToolResult(result) if result.call_id == "add_id" && result.outcome == Err("未知工具".into()))
     );
     assert!(
-        matches!(&agent.history()[3], HistoryEntry::ToolResult(result) if result.call_id == "subtract_id" && result.outcome == Ok(23))
+        matches!(&agent.history()[3], HistoryEntry::ToolResult(result) if result.call_id == "subtract_id" && result.outcome == Ok(serde_json::json!(23)))
     );
 }
 
@@ -119,10 +119,10 @@ fn batch_tools_share_one_model_round() {
     );
     assert_eq!(agent.history().len(), 4);
     assert!(
-        matches!(&agent.history()[2], HistoryEntry::ToolResult(result) if result.outcome == Ok(20))
+        matches!(&agent.history()[2], HistoryEntry::ToolResult(result) if result.outcome == Ok(serde_json::json!(20)))
     );
     assert!(
-        matches!(&agent.history()[3], HistoryEntry::ToolResult(result) if result.outcome == Ok(23))
+        matches!(&agent.history()[3], HistoryEntry::ToolResult(result) if result.outcome == Ok(serde_json::json!(23)))
     );
     assert_eq!(agent.run("继续".into()), Ok("尚未消费".into()));
 }

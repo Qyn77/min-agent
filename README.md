@@ -2,7 +2,7 @@
 
 一个用 Rust 从零手写的最小 Agent 学习项目：直接调用模型 API，自行实现模型与工具之间的执行循环。通过逐步实现消息类型、工具调用、会话记忆和事件通知，学习 Agent 原理与 Rust 语法。
 
-当前已接入 DeepSeek 官方 API，支持终端多轮聊天、加减法工具、批量调用、会话保存恢复和工具执行显示；第 12 步已完成多会话创建、列表、切换与自动保存。包含逐步教程及独立测试 crate。
+当前已接入 DeepSeek 官方 API，支持终端多轮聊天、10 个工具、批量调用、工具执行显示，以及多会话创建、列表、切换与自动保存。文件工具可以在 `workspace/` 内读、写和修改文本。包含逐步教程及独立测试 crate。
 
 最终目标：输入一句话 → 模型提出工具调用 → Rust 执行工具 → 把结果交回模型 → 输出最终回答。
 
@@ -25,7 +25,8 @@ rust-mini-agent/
 │   ├── ninth-step.md   # 第 9 步：同一回复中的多个工具调用
 │   ├── tenth-step.md   # 第 10 步：保存和恢复会话
 │   ├── eleventh-step.md # 第 11 步：工具执行事件与终端显示
-│   └── twelfth-step.md  # 第 12 步：多会话管理（12.1～12.3 已完成）
+│   ├── twelfth-step.md  # 第 12 步：多会话管理（12.1～12.3 已完成）
+│   └── thirteenth-step.md # 第 13 步：通用工具参数与文件操作
 └── src/
     ├── lib.rs       # 公共模块入口，供主程序和测试 crate 使用
     ├── cli.rs       # 终端命令、当前会话及输入输出循环
@@ -38,7 +39,8 @@ rust-mini-agent/
     ├── session/store.rs # 独立会话 ID、名称、时间及存储接口
     ├── llm.rs       # 模型接口和假模型
     ├── llm/deepseek.rs # DeepSeek HTTP 适配器
-    ├── tools.rs     # 工具描述、参数检查和执行
+    ├── tools.rs     # 10 个工具的注册、JSON 参数检查与执行
+    ├── tools/files.rs # 工作目录内的文件操作
     └── agent.rs     # 对话历史和模型—工具循环
 ```
 
@@ -51,7 +53,7 @@ tests/agent-tests/
 └── tests/
     ├── agent.rs           # Agent 行为测试
     ├── deepseek.rs        # 本地模拟服务验证 HTTP 协议
-    ├── tools.rs           # 工具注册、减法和参数边界验证
+    ├── tools.rs           # 工具注册、算术、文件读写边界及恢复验证
     ├── session.rs         # 会话文件往返、恢复和损坏存档验证
     ├── events.rs          # 执行事件顺序和结果关联验证
     ├── cli.rs             # 多会话命令流程与上下文隔离验证
@@ -76,6 +78,7 @@ tests/agent-tests/
 | 10 | `session.rs`、`message.rs`、`main.rs` | 保存和恢复完整对话历史 | 退出程序后加载存档，仍能继续先前对话 | Serialize、Deserialize、文件读写、消息完整性 |
 | 11 | `events.rs`、`agent.rs`、`main.rs` | Agent 发送工具事件，CLI 显示调用过程 | 实时看到工具名、参数、结果及调用 ID | 借用事件、FnMut、闭包和回调 |
 | 12 | `session/store.rs`、`main.rs` | 按 ID 保存多会话，再接列表、切换和自动保存 | 12.1～12.3 已完成，重启后可选择会话继续聊天 | 元信息、模块拆分、时间戳与路径校验 |
+| 13 | `tools.rs`、`tools/files.rs`、`message.rs` | JSON 参数和结果，增加乘除、时间与文件工具 | 读写修改闭环、工作目录限制、旧存档兼容 | serde_json::Value、泛型反序列化、路径与文件写入 |
 
 每一步先完成一个可运行的小闭环，再进入下一步。测试集中写在 `tests/agent-tests/tests/`，通过公开接口验证行为，方便阅读实现时专注业务流程。
 
@@ -93,6 +96,7 @@ tests/agent-tests/
 - [第 10 步：会话保存与恢复](docs/tenth-step.md)：已实现并验收，41 个离线测试通过，真实重启后恢复上下文已验证。
 - [第 11 步：工具执行事件](docs/eleventh-step.md)：已实现并验收，47 个离线测试通过，真实终端显示批量调用过程。
 - [第 12 步：多会话管理](docs/twelfth-step.md)：12.1～12.3 已实现并验收，61 个离线测试通过；支持独立存档、终端创建、列表、切换、旧存档导入、自动保存及失败重试。
+- [第 13 步：通用工具与文件操作](docs/thirteenth-step.md)：已实现并验收，71 个离线测试通过；默认 10 个工具，文件操作限制在 `workspace/`，存档写入版本 3 并兼容旧版。
 
 每一步都按「阅读教程 → 手写代码 → 验收 → 同步文档 → 提交 commit」推进。每次提交包含本步实现及相关文档，方便开源读者沿提交历史复现学习过程。教程保留题目和验收要求，完成后补充结果与关键知识点；README 的进度与实际代码保持一致。
 
@@ -144,7 +148,7 @@ cargo test --workspace
 
 每轮完整回答后自动保存，成功时静默完成，`/save` 仍可手动触发。自动保存失败会显示原因，保留内存中的历史和未保存标记；新建、切换、导入、清空和 `/exit` 前会重试，仍失败则留在当前会话。EOF（Ctrl-D）也会重试，失败则明确报错退出。模型错误或轮数耗尽时不保存未完成轮次，磁盘保留上次成功保存的完整历史；强制终止可能丢失尚未落盘的内容。
 
-库接口 `session::SessionStore` 支持创建、列出、保存、读取和旧存档导入。会话文件包含名称、Unix 秒级时间戳及明文历史，不保存模型配置和密钥；对话中实际出现的内容会保存。`.sessions/` 已被 Git 忽略。列表读取到损坏的版本 2 JSON 时会报告文件 ID，修复后可重试；仍可按已知 ID 切换其他完好会话。详见 [第 12 步](docs/twelfth-step.md)。
+库接口 `session::SessionStore` 支持创建、列出、保存、读取和旧存档导入。会话文件包含名称、Unix 秒级时间戳及明文历史，不保存模型配置和密钥；对话中实际出现的内容会保存。`.sessions/` 已被 Git 忽略。列表读取到损坏的会话 JSON 时会报告文件 ID，修复后可重试；仍可按已知 ID 切换其他完好会话。详见 [第 12 步](docs/twelfth-step.md)。
 
 终端默认显示 `[调用工具]`、`[工具结果]` 或 `[工具失败]`，附带调用 ID。事件在执行时同步通知 CLI，不追加到模型历史或存档。库调用方可继续使用 `run()`，需要观察过程时使用 `run_with_events()`。
 
@@ -152,7 +156,22 @@ cargo test --workspace
 
 助手行为在 `src/prompts.rs` 集中修改，重新编译后生效。DeepSeek 每次请求最前面加入一条系统消息，不写入用户历史，`/clear` 不会移除它。目前没有运行时提示词编辑命令或配置界面。
 
-工具在 `src/tools.rs` 的 `TOOLS` 数组中注册：目前有 `add` 和 `subtract`，共用两个 `i64` 参数 `a`、`b`。模型端工具说明和本地名称分发均来自这份注册表；目前没有动态插件加载或运行时注册命令。
+工具在 `src/tools.rs` 的 `TOOLS` 数组中注册，模型端说明、参数校验和执行分发均来自这份注册表。现在提供：
+
+| 工具 | 功能 |
+| --- | --- |
+| `add` / `subtract` / `multiply` / `divide` | i64 整数四则运算；除法向零截断 |
+| `current_time` | 当前 UTC Unix 秒级时间戳 |
+| `list_directory` / `create_directory` | 列目录、创建目录 |
+| `read_file` | 读取 UTF-8 文本 |
+| `write_file` | 创建新文件，拒绝覆盖已有文件 |
+| `edit_file` | 将唯一匹配的旧文本替换为新文本 |
+
+文件工具默认在程序工作目录下的 `workspace/` 操作，路径参数相对此目录；首次文件操作会创建它。拒绝绝对路径、上级路径及符号链接；单个文件最多 64 KiB，目录列表最多 200 项。`workspace/` 已被 Git 忽略。库调用方可以通过 `Agent::with_tools(model, max_rounds, ToolExecutor::new(path))` 指定自己的目录；普通 `Agent::new` 使用默认目录。终端最多 10 次模型调用，适合多步文件任务。
+
+无需密钥的文件演示：`cargo run --example file_tools`，会创建 `workspace/demo-<时间>/note.txt`，依次写入、读取、精确修改并再次读取，文件保留供查看。真实终端可输入“请创建 notes 目录，在 notes/hello.txt 写入你好 Rust，再读取，最后把 Rust 改成 Agent 并重新读取”。参数中不用重复写 `workspace/`。
+
+工具参数使用 JSON 对象，成功结果使用 JSON 值，错误仍为字符串；新存档版本为 3，兼容版本 1、2 中的 `[a,b]` 算术参数并在读取时转换，原文件直到下一次保存才升级。旧版程序无法读取新存档，请使用当前版本继续会话。详细类型变化与文件操作边界见 [第 13 步](docs/thirteenth-step.md)。
 
 模型回复使用 `ModelReply::ToolCalls(Vec<ToolCall>)`，可携带一个或多个请求。Agent 在同一轮内按顺序执行整批，再把每个调用 ID 对应的结果交给模型。显式执行真实多工具验收：`cargo run --example multi_tools`。
 
