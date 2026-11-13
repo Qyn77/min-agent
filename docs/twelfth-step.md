@@ -1,6 +1,6 @@
 # 第 12 步：多会话管理
 
-前置条件：完成 [第 11 步](eleventh-step.md)。当前状态：12.1 已实现并验收，12.2、12.3 待实现。
+前置条件：完成 [第 11 步](eleventh-step.md)。当前状态：12.1～12.2 已实现并验收，12.3 待实现。
 
 这里管理的是多份对话历史，而不是从聊天中提炼偏好的长期记忆。
 
@@ -9,7 +9,7 @@
 | 小节 | 目标 | 状态 |
 | --- | --- | --- |
 | 12.1 | 独立 ID、名称、创建和更新时间，每个会话一个文件 | 已完成 |
-| 12.2 | `/new 名称`、`/sessions`、`/switch <id>`，保存当前会话 | 待实现 |
+| 12.2 | `/new 名称`、`/sessions`、`/switch <id>`，保存当前会话 | 已完成 |
 | 12.3 | 完整回答后自动保存，切换前保存，保存失败保留当前状态 | 待实现 |
 
 ## 12.1：将一份存档扩展成多份
@@ -59,7 +59,7 @@
 
 ## 库接口怎样用
 
-下面是调用顺序示意，可放进自己的 example；下一小节才接入主程序：
+下面是调用顺序示意，可放进自己的 example；12.2 已将这些接口接入主程序：
 
 ```rust,ignore
 use rust_mini_agent::session::SessionStore;
@@ -87,7 +87,7 @@ agent.restore_history(restored.history)?;
 let imported = store.import_legacy(".sessions/current.json", "之前的聊天")?;
 ```
 
-导入会先通过原来的版本 1 `load` 校验，再创建带新 ID 的版本 2 存档，原文件保留。重复导入会生成不同会话；不会自动去重或自动迁移。当前终端的 `/save`、`/load` 仍然操作 `current.json`，新接口尚未接入终端。
+导入会先通过原来的版本 1 `load` 校验，再创建带新 ID 的版本 2 存档，原文件保留。重复导入会生成不同会话；不会自动去重或自动迁移。12.1 阶段终端尚未接入；12.2 开始 `/save` 保存当前 ID 对应的存档，`/load` 执行此导入流程。
 
 ## 文件写入与当前边界
 
@@ -101,4 +101,76 @@ let imported = store.import_legacy(".sessions/current.json", "之前的聊天")?
 
 `cargo check --workspace --all-targets`、`cargo test --workspace`（52 个测试）和 `cargo fmt --all --check` 通过。测试只使用临时目录及假模型，没有读取或修改真实会话文件，没有请求真实 API。
 
-建议阅读顺序：`SessionMetadata` → `StoredSession` → `SessionStore::create` → `load` → `save` → `import_legacy`。下一步实现 12.2，将这些接口连接到终端命令。
+建议阅读顺序：`SessionMetadata` → `StoredSession` → `SessionStore::create` → `load` → `save` → `import_legacy`。接着阅读下面的 12.2 终端流程。
+
+
+## 12.2：在终端选择会话
+
+`src/main.rs` 现在只负责加载环境变量、创建模型和 Agent，再把标准输入输出与 `SessionStore` 交给 `src/cli.rs` 的 `run_chat`。交互循环移入库模块，是为了让独立测试 crate 可以用假模型和内存输入输出，运行与主程序相同的命令处理逻辑。
+
+```rust,ignore
+pub fn run_chat<M: LanguageModel>(
+    input: impl BufRead,
+    output: impl Write,
+    agent: Agent<M>,
+    store: SessionStore,
+) -> Result<(), String>
+```
+
+`BufRead` 提供逐行读取，`Write` 提供打印和刷新。实际运行传入标准输入输出；测试传入字符串字节和 `Vec<u8>`。入口要求空历史的 Agent，启动时创建一个已存档的空会话，不会自动选择最近会话。
+
+循环中保留三个关键状态：
+
+- `agent`：当前对话历史及模型，切换通过 `restore_history` 替换历史。
+- `current`：当前会话的 ID、名称和时间，用于保存和显示。
+- `dirty`：当前历史是否有尚未保存的完整回答。
+
+### 命令操作
+
+| 命令 | 行为 |
+| --- | --- |
+| `/new 名称` | 创建空存档并切换，名称可以包含空格 |
+| `/sessions` | 列出 ID、名称、更新时间，`*` 标记当前项 |
+| `/switch ID` | 校验并加载完整 ID 对应的存档，再更新当前项 |
+| `/save` | 保存到当前 ID 对应的文件，成功后清除 `dirty` |
+| `/load` | 导入存储目录中的 `current.json` 为新会话并切换 |
+| `/clear` | 创建空的“新会话”并切换，旧存档保留 |
+| `/exit` | 正常退出 |
+
+输入以 `/` 开头时进入本地命令分支，未知命令和错误参数会显示用法，不交给模型。普通文本仍调用 `run_with_events`，工具过程显示保持不变。
+
+列表接口 `SessionStore::list()` 按更新时间降序、相同时间按 ID 升序排列。目录不存在时返回空列表，忽略目录、临时文件和旧的 `current.json`；其他 JSON 会话必须完整有效，损坏时报告 ID，不静默隐藏。当前实现读取每个存档的完整历史来校验，适合学习项目的小规模会话，尚未维护单独索引。
+
+### 手动保存与切换保护
+
+12.2 暂不自动保存。模型给出完整回答后 `dirty = true`；有未保存内容时 `/new`、`/switch`、`/clear`、`/load` 和 `/exit` 会拒绝执行，提示先 `/save`。
+
+切换先完成目标读取和历史校验，再替换当前历史及元信息；失败时留在当前会话。保存只有成功后才清除未保存标记；磁盘错误不会让后续切换绕过保护。`/switch` 即使目标是当前 ID，也遵循相同保护，避免读盘覆盖内存的新内容。
+
+EOF（Ctrl-D）无法继续等待用户输入，因此打印未保存提示后退出；强制终止和模型错误同样不会自动保存本轮。退出前使用 `/save`。自动保存及相应失败处理放在 12.3。
+
+### 手动体验
+
+```text
+/new 学习 Rust
+我的名字是小乔
+/save
+/sessions
+/new 闲聊
+你好
+/save
+/switch <学习 Rust 那一项的完整 ID>
+我之前告诉过你我的名字是什么？
+/save
+/exit
+```
+
+重启后 `/sessions` 再 `/switch ID`，可以继续之前的对话。每次启动会多创建一个空的“新会话”，当前还没有删除和重命名命令。多进程同时编辑的限制沿用 12.1。
+
+### 12.2 验收
+
+独立测试 crate 新增 `tests/cli.rs`，6 个测试通过真实命令循环验证：A/B 往返切换及重启后上下文隔离；未保存保护；保存失败后保留历史、原文件及临时文件；非法命令不调用模型；导入旧档并继续聊天；列表排序、文件筛选及损坏档报告后仍可切换完好会话。
+
+`cargo check --workspace --all-targets`、`cargo test --workspace`（58 个测试）及 `cargo fmt --all --check` 通过。验收使用临时目录和假模型，不修改用户真实会话，不发送模型 API 请求。
+
+另已 `cargo build` 并在临时工作目录运行实际主程序，依次执行列表、新建、保存、清空、失败切换及退出，确认生成 3 份独立空存档。使用占位环境变量，仅执行本地命令，未发送模型请求；真实模型的跨会话对话可按上方步骤手动体验。

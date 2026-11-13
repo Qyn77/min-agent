@@ -1,4 +1,4 @@
-//! 多会话存储接口；CLI 在后续步骤接入。
+//! 按 ID 创建、列出、保存和读取独立会话。
 
 use super::{validate_history, write_archive};
 use crate::message::HistoryEntry;
@@ -46,6 +46,46 @@ impl SessionStore {
         self.create_with_history(name, Vec::new())
     }
 
+    pub fn list(&self) -> Result<Vec<SessionMetadata>, String> {
+        let entries = match fs::read_dir(&self.directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(_) => return Err("无法读取会话目录".into()),
+        };
+        let mut sessions = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|_| "无法读取会话目录条目")?;
+            if !entry
+                .file_type()
+                .map_err(|_| "无法读取会话文件类型")?
+                .is_file()
+            {
+                continue;
+            }
+            let path = entry.path();
+            if path.extension().and_then(|value| value.to_str()) != Some("json") {
+                continue;
+            }
+            let Some(id) = path.file_stem().and_then(|value| value.to_str()) else {
+                continue;
+            };
+            // 原版本 1 文件通过 /load 显式导入，不当作版本 2 会话。
+            if id == "current" {
+                continue;
+            }
+            let saved = self
+                .load(id)
+                .map_err(|error| format!("无法列出会话 {id}：{error}"))?;
+            sessions.push(saved.metadata);
+        }
+        sessions.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(sessions)
+    }
+
     /// 保留旧文件，将版本 1 存档导入为具有新 ID 的独立会话。
     pub fn import_legacy(
         &self,
@@ -53,6 +93,10 @@ impl SessionStore {
         name: &str,
     ) -> Result<StoredSession, String> {
         self.create_with_history(name, super::load(path)?)
+    }
+
+    pub fn import_current(&self) -> Result<StoredSession, String> {
+        self.import_legacy(self.directory.join("current.json"), "旧存档导入")
     }
 
     fn create_with_history(
