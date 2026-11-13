@@ -11,6 +11,9 @@ use std::{
     path::Path,
 };
 
+mod store;
+pub use store::{SessionMetadata, SessionStore, StoredSession};
+
 pub const DEFAULT_PATH: &str = ".sessions/current.json";
 const VERSION: u32 = 1;
 
@@ -34,7 +37,10 @@ pub fn save(path: impl AsRef<Path>, history: &[HistoryEntry]) -> Result<(), Stri
         history,
     })
     .map_err(|_| "会话序列化失败")?;
-    let path = path.as_ref();
+    write_archive(path.as_ref(), &bytes, true)
+}
+
+fn write_archive(path: &Path, bytes: &[u8], overwrite: bool) -> Result<(), String> {
     if let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -49,10 +55,16 @@ pub fn save(path: impl AsRef<Path>, history: &[HistoryEntry]) -> Result<(), Stri
         .open(&temporary)
         .map_err(|_| "无法创建会话临时文件，可能有其他保存操作或遗留临时文件")?;
     let result = (|| {
-        file.write_all(&bytes).map_err(|_| "会话文件写入失败")?;
+        file.write_all(bytes).map_err(|_| "会话文件写入失败")?;
         file.sync_all().map_err(|_| "会话文件同步失败")?;
         drop(file);
-        fs::rename(&temporary, path).map_err(|_| "无法替换会话存档")?;
+        if overwrite {
+            fs::rename(&temporary, path).map_err(|_| "无法替换会话存档")?;
+        } else {
+            // 新会话通过硬链接发布完整文件，目标已存在时失败，绝不覆盖。
+            fs::hard_link(&temporary, path).map_err(|_| "无法创建会话存档，文件可能已存在")?;
+            let _ = fs::remove_file(&temporary);
+        }
         Ok(())
     })();
     if result.is_err() {

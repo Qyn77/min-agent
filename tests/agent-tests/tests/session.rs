@@ -244,3 +244,109 @@ fn save_reports_invalid_parent_directory() {
     assert!(session::save(Path::new(&file).join("session.json"), &[]).is_err());
     assert_eq!(fs::read_to_string(file).unwrap(), "keep");
 }
+
+#[test]
+fn named_sessions_are_independent_and_survive_a_new_store_instance() {
+    let dir = TestDir::new();
+    let store = session::SessionStore::new(&dir.0);
+    let a = store.create("  Rust 学习  ").unwrap();
+    let b = store.create("Rust 学习").unwrap();
+    assert_ne!(a.metadata.id, b.metadata.id);
+    assert_eq!(a.metadata.name, "Rust 学习");
+    let metadata = store.save(&a.metadata.id, &completed_history()).unwrap();
+    assert_eq!(metadata.created_at, a.metadata.created_at);
+    assert!(metadata.updated_at >= a.metadata.updated_at);
+    let reopened = session::SessionStore::new(&dir.0);
+    let restored = reopened.load(&a.metadata.id).unwrap();
+    assert_eq!(
+        serde_json::to_value(restored.history).unwrap(),
+        serde_json::to_value(completed_history()).unwrap()
+    );
+    assert!(reopened.load(&b.metadata.id).unwrap().history.is_empty());
+    let mut agent = Agent::new(RestoredModel, 2);
+    agent
+        .restore_history(reopened.load(&a.metadata.id).unwrap().history)
+        .unwrap();
+    assert_eq!(agent.run("继续".into()).unwrap(), "已读取恢复的上下文");
+}
+
+#[test]
+fn legacy_import_preserves_the_original_and_rejects_invalid_history() {
+    let dir = TestDir::new();
+    session::save(dir.file(), &completed_history()).unwrap();
+    let before = fs::read(dir.file()).unwrap();
+    let store = session::SessionStore::new(dir.0.join("sessions"));
+    let imported = store.import_legacy(dir.file(), "旧对话").unwrap();
+    assert_eq!(fs::read(dir.file()).unwrap(), before);
+    assert_eq!(
+        serde_json::to_value(store.load(&imported.metadata.id).unwrap().history).unwrap(),
+        serde_json::to_value(completed_history()).unwrap()
+    );
+    fs::write(
+        dir.file(),
+        json!({"version":1,"history":[user("未回答")]}).to_string(),
+    )
+    .unwrap();
+    assert!(store.import_legacy(dir.file(), "无效").is_err());
+    assert_eq!(fs::read_dir(dir.0.join("sessions")).unwrap().count(), 1);
+}
+
+#[test]
+fn invalid_ids_and_names_do_not_create_or_access_archives() {
+    let dir = TestDir::new();
+    let root = dir.0.join("sessions");
+    let store = session::SessionStore::new(&root);
+    assert!(store.create("  ").is_err());
+    for id in ["", "../outside", "/absolute", "a/b", "a\\b", ".", ".."] {
+        assert!(store.load(id).is_err());
+        assert!(store.save(id, &[]).is_err());
+    }
+    assert!(!root.exists());
+    assert!(store.load("missing").is_err());
+    assert!(store.save("missing", &[]).is_err());
+}
+
+#[test]
+fn invalid_named_save_or_busy_temp_preserves_existing_archive() {
+    let dir = TestDir::new();
+    let store = session::SessionStore::new(&dir.0);
+    let session = store.create("会话 A").unwrap();
+    let path = dir.0.join(format!("{}.json", session.metadata.id));
+    let before = fs::read(&path).unwrap();
+    assert!(store.save(&session.metadata.id, &[user("未回答")]).is_err());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let temp = path.with_extension("json.tmp");
+    fs::write(&temp, "keep").unwrap();
+    assert!(
+        store
+            .save(&session.metadata.id, &completed_history())
+            .is_err()
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(fs::read_to_string(temp).unwrap(), "keep");
+}
+
+#[test]
+fn named_load_rejects_corrupt_metadata_versions_and_history() {
+    let dir = TestDir::new();
+    let store = session::SessionStore::new(&dir.0);
+    let session = store.create("会话").unwrap();
+    let path = dir.0.join(format!("{}.json", session.metadata.id));
+    let original: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let mut wrong_id = original.clone();
+    wrong_id["metadata"]["id"] = json!("another");
+    let mut wrong_name = original.clone();
+    wrong_name["metadata"]["name"] = json!(" ");
+    let mut wrong_time = original.clone();
+    wrong_time["metadata"]["updated_at"] = json!(0);
+    let mut wrong_version = original.clone();
+    wrong_version["version"] = json!(999);
+    let mut unfinished = original.clone();
+    unfinished["history"] = json!([user("未回答")]);
+    for value in [wrong_id, wrong_name, wrong_time, wrong_version, unfinished] {
+        fs::write(&path, value.to_string()).unwrap();
+        assert!(store.load(&session.metadata.id).is_err());
+    }
+    fs::write(path, "not json").unwrap();
+    assert!(store.load(&session.metadata.id).is_err());
+}
