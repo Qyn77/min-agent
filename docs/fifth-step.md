@@ -1,5 +1,7 @@
 # 第 5 步：接入 DeepSeek 官方 API
 
+> 后续说明（第 14 步）：`src/llm.rs` 与 `src/llm/deepseek.rs` 已重组为 `src/llm/mod.rs` 与 `src/llm/chat.rs`，`DeepSeekLlm` 保留为 `ChatLlm` 的类型别名，`chat` 返回 `AssistantTurn`。本步保留当时的文件布局与 `ModelReply` 写法，当前结构见 [第 14 步](fourteenth-step.md)。
+
 前置条件：完成 [第 4 步](fourth-step.md)。供应商已确定为 DeepSeek 官方 API。当前状态：5.1～5.3 已完成；2026-11-12 已通过真实服务验收。
 
 ## 本步要得到什么

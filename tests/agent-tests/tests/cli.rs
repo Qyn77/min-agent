@@ -2,7 +2,7 @@ use rust_mini_agent::{
     agent::Agent,
     cli::run_chat,
     llm::{FakeLlm, LanguageModel},
-    message::{HistoryEntry, Message, ModelReply, Role, ToolCall},
+    message::{AssistantTurn, HistoryEntry, Message, ModelReply, Role, ToolCall},
     session::{self, SessionStore},
 };
 use std::{
@@ -36,7 +36,7 @@ impl Drop for TestDir {
 
 struct ContextModel;
 impl LanguageModel for ContextModel {
-    fn chat(&mut self, history: &[HistoryEntry]) -> Result<ModelReply, String> {
+    fn chat(&mut self, history: &[HistoryEntry]) -> Result<AssistantTurn, String> {
         let questions: Vec<_> = history
             .iter()
             .filter_map(|entry| match entry {
@@ -46,7 +46,7 @@ impl LanguageModel for ContextModel {
                 _ => None,
             })
             .collect();
-        Ok(ModelReply::Text(questions.join("、")))
+        Ok(ModelReply::Text(questions.join("、")).into())
     }
 }
 
@@ -154,7 +154,7 @@ fn invalid_commands_and_failed_switch_do_not_reach_the_model() {
     let dir = TestDir::new();
     let mut output = Vec::new();
     // 无预设回复：若命令意外交给模型，此入口就会失败。
-    run_chat("/new\n/switch\n/switch missing\n/switch ../outside\n/save extra\n/unknown\n/sessions\n/clear\n/exit\n".as_bytes(), &mut output, Agent::new(FakeLlm::new(vec![]), 2), dir.store()).unwrap();
+    run_chat("/new\n/switch\n/switch missing\n/switch ../outside\n/save extra\n/unknown\n/sessions\n/clear\n/exit\n".as_bytes(), &mut output, Agent::new(FakeLlm::empty(), 2), dir.store()).unwrap();
     let output = String::from_utf8(output).unwrap();
     assert_eq!(output.matches("命令失败").count(), 6);
     assert_eq!(dir.store().list().unwrap().len(), 2);
@@ -168,7 +168,7 @@ fn legacy_load_imports_and_continues_without_changing_original() {
             role: Role::User,
             content: "旧问题".into(),
         }),
-        HistoryEntry::ModelReply(ModelReply::Text("旧回答".into())),
+        HistoryEntry::model_reply(ModelReply::Text("旧回答".into())),
     ];
     let path = dir.0.join("current.json");
     session::save(&path, &history).unwrap();
@@ -299,7 +299,7 @@ fn model_error_keeps_the_last_complete_turn_on_disk() {
     assert_eq!(history.len(), 2);
     assert!(matches!(&history[0], HistoryEntry::Message(message) if message.content == "第一问"));
     assert!(
-        matches!(&history[1], HistoryEntry::ModelReply(ModelReply::Text(text)) if text == "完整回答")
+        matches!(&history[1], HistoryEntry::ModelReply(turn) if turn.final_text() == Some("完整回答"))
     );
 }
 

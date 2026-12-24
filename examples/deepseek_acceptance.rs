@@ -4,7 +4,7 @@
 use rust_mini_agent::{
     agent::Agent,
     llm::DeepSeekLlm,
-    message::{HistoryEntry, ModelReply, Role},
+    message::{HistoryEntry, Role},
 };
 
 fn check_tool_call() -> Result<(), String> {
@@ -17,22 +17,22 @@ fn check_tool_call() -> Result<(), String> {
     match history {
         [
             HistoryEntry::Message(user),
-            HistoryEntry::ModelReply(ModelReply::ToolCalls(calls)),
+            HistoryEntry::ModelReply(calls_turn),
             HistoryEntry::ToolResult(result),
-            HistoryEntry::ModelReply(ModelReply::Text(text)),
+            HistoryEntry::ModelReply(final_turn),
         ] if matches!(user.role, Role::User)
-            && calls.len() == 1
-            && calls[0].name == "add"
-            && (calls[0].args == serde_json::json!({"a":173,"b":268})
-                || calls[0].args == serde_json::json!({"a":268,"b":173}))
-            && !calls[0].id.trim().is_empty()
-            && calls[0].id == result.call_id
+            && calls_turn.tool_calls.len() == 1
+            && calls_turn.tool_calls[0].name == "add"
+            && (calls_turn.tool_calls[0].args == serde_json::json!({"a":173,"b":268})
+                || calls_turn.tool_calls[0].args == serde_json::json!({"a":268,"b":173}))
+            && !calls_turn.tool_calls[0].id.trim().is_empty()
+            && calls_turn.tool_calls[0].id == result.call_id
             && result.outcome == Ok(serde_json::json!(441))
-            && text == &answer
-            && !text.trim().is_empty() =>
+            && final_turn.final_text() == Some(answer.as_str()) =>
         {
-            println!("通过：模型请求 add，参数为 {:?}", calls[0].args);
-            println!("通过：请求与结果 ID 均为 {}，实际结果为 441", calls[0].id);
+            let call = &calls_turn.tool_calls[0];
+            println!("通过：模型请求 add，参数为 {:?}", call.args);
+            println!("通过：请求与结果 ID 均为 {}，实际结果为 441", call.id);
             println!("模型最终回答：{answer}");
             Ok(())
         }
@@ -48,10 +48,9 @@ fn check_direct_answer() -> Result<(), String> {
     let mut agent = Agent::new(DeepSeekLlm::from_env()?, 2);
     let answer = agent.run("你好，请用一句中文打招呼，不需要计算，也不要调用工具。".into())?;
     match agent.history() {
-        [
-            HistoryEntry::Message(_),
-            HistoryEntry::ModelReply(ModelReply::Text(text)),
-        ] if !text.trim().is_empty() && text == &answer => {
+        [HistoryEntry::Message(_), HistoryEntry::ModelReply(turn)]
+            if turn.final_text() == Some(answer.as_str()) =>
+        {
             println!("通过：模型直接回答，未调用工具：{answer}");
             Ok(())
         }

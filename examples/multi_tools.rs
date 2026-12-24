@@ -1,10 +1,6 @@
 //! 显式执行真实多工具验收：cargo run --example multi_tools
 
-use rust_mini_agent::{
-    agent::Agent,
-    llm::DeepSeekLlm,
-    message::{HistoryEntry, ModelReply},
-};
+use rust_mini_agent::{agent::Agent, llm::DeepSeekLlm, message::HistoryEntry};
 
 fn run() -> Result<(), String> {
     rust_mini_agent::config::load_env()?;
@@ -15,14 +11,18 @@ fn run() -> Result<(), String> {
 
     let [
         HistoryEntry::Message(_),
-        HistoryEntry::ModelReply(ModelReply::ToolCalls(calls)),
+        HistoryEntry::ModelReply(calls_turn),
         HistoryEntry::ToolResult(first),
         HistoryEntry::ToolResult(second),
-        HistoryEntry::ModelReply(ModelReply::Text(_)),
+        HistoryEntry::ModelReply(final_turn),
     ] = agent.history()
     else {
         return Err("未形成一批两个工具调用和两个结果的预期历史".into());
     };
+    let calls = &calls_turn.tool_calls;
+    if final_turn.final_text().is_none() {
+        return Err("缺少最终回答".into());
+    }
     if calls.len() != 2 || calls[0].id == calls[1].id {
         return Err("调用数量或 ID 不符合预期".into());
     }

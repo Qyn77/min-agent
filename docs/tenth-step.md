@@ -1,5 +1,7 @@
 # 第 10 步：保存和恢复会话
 
+> 后续说明（第 14 步）：存档版本已升至 4，`ModelReply` 的序列化形状变为 `AssistantTurn` 的 `text` / `tool_calls` / `provider_state`，读取仍兼容本步的旧形状。当前结构见 [第 14 步](fourteenth-step.md)。
+
 前置条件：完成 [第 9 步](ninth-step.md)。当前状态：已实现并验收。
 
 之前 Agent 的历史仅存在内存中，进程退出后丢失。本步增加 `/save`、`/load`，把完整历史写成 JSON，再在新进程中恢复。这是对话历史持久化，没有额外的记忆模型、检索服务或数据库。

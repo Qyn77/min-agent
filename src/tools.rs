@@ -166,8 +166,28 @@ fn binary_schema() -> Value {
 fn path_schema() -> Value {
     schema(json!({"path":{"type":"string"}}), &["path"])
 }
+/// 协议中立的工具元数据：只给出名称、说明和 JSON Schema，不含线协议外壳。
+#[derive(Debug, Clone)]
+pub struct ToolMeta {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub parameters: Value,
+}
+
+pub fn metadata() -> Vec<ToolMeta> {
+    TOOLS
+        .iter()
+        .map(|tool| ToolMeta {
+            name: tool.name,
+            description: tool.description,
+            parameters: (tool.parameters)(),
+        })
+        .collect()
+}
+
+/// Chat Completions 形状的工具定义；其他协议请用 `metadata()` 自行包装。
 pub fn definitions() -> Value {
-    Value::Array(TOOLS.iter().map(|tool| json!({"type":"function","function":{"name":tool.name,"description":tool.description,"parameters":(tool.parameters)()}})).collect())
+    crate::llm::chat::tool_definitions(&metadata())
 }
 
 fn decode<T: DeserializeOwned>(args: &Value) -> Result<T, String> {

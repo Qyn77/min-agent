@@ -1,5 +1,7 @@
 # 第 13 步：通用工具参数与文件操作
 
+> 后续说明（第 14 步）：存档版本已升至 4，`ModelReply` 升级为 `AssistantTurn`，`tools` 增加协议中立的 `metadata()`，Chat 外壳移入 `src/llm/chat.rs`。当前结构见 [第 14 步](fourteenth-step.md)。
+
 前置条件：完成 [第 12 步](twelfth-step.md)。本步已实现并通过离线验收。之前讨论的历史角色统一暂缓，本步先扩展实际工具能力。
 
 ## 13.1：工具不再只有整数

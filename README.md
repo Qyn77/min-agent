@@ -2,7 +2,7 @@
 
 一个用 Rust 从零手写的最小 Agent 学习项目：直接调用模型 API，自行实现模型与工具之间的执行循环。通过逐步实现消息类型、工具调用、会话记忆和事件通知，学习 Agent 原理与 Rust 语法。
 
-当前已接入 DeepSeek 官方 API，支持终端多轮聊天、10 个工具、批量调用、工具执行显示，以及多会话创建、列表、切换与自动保存。文件工具可以在 `workspace/` 内读、写和修改文本。包含逐步教程及独立测试 crate。
+当前已接入 DeepSeek 官方 API，支持终端多轮聊天、10 个工具、批量调用、工具执行显示，以及多会话创建、列表、切换与自动保存。文件工具可以在 `workspace/` 内读、写和修改文本。LLM 层按协议拆分，内置 Chat Completions、OpenAI Responses 与 Anthropic Messages 三个适配器，通过统一入口按需切换。包含逐步教程及独立测试 crate。
 
 最终目标：输入一句话 → 模型提出工具调用 → Rust 执行工具 → 把结果交回模型 → 输出最终回答。
 
@@ -26,7 +26,8 @@ rust-mini-agent/
 │   ├── tenth-step.md   # 第 10 步：保存和恢复会话
 │   ├── eleventh-step.md # 第 11 步：工具执行事件与终端显示
 │   ├── twelfth-step.md  # 第 12 步：多会话管理（12.1～12.3 已完成）
-│   └── thirteenth-step.md # 第 13 步：通用工具参数与文件操作
+│   ├── thirteenth-step.md # 第 13 步：通用工具参数与文件操作
+│   └── fourteenth-step.md # 第 14 步：多协议分层与 Responses / Messages 适配器
 └── src/
     ├── lib.rs       # 公共模块入口，供主程序和测试 crate 使用
     ├── cli.rs       # 终端命令、当前会话及输入输出循环
@@ -37,8 +38,10 @@ rust-mini-agent/
     ├── prompts.rs   # 系统提示词及模型配置标识
     ├── session.rs   # 带版本的本地 JSON 会话存档和完整性校验
     ├── session/store.rs # 独立会话 ID、名称、时间及存储接口
-    ├── llm.rs       # 模型接口和假模型
-    ├── llm/deepseek.rs # DeepSeek HTTP 适配器
+    ├── llm/mod.rs   # 模型接口、假模型与统一入口 Provider
+    ├── llm/chat.rs  # Chat Completions 适配器（DeepSeek 预设 / openai_compatible）
+    ├── llm/responses.rs # OpenAI Responses API 适配器
+    ├── llm/messages.rs  # Anthropic Messages API 适配器
     ├── tools.rs     # 10 个工具的注册、JSON 参数检查与执行
     ├── tools/files.rs # 工作目录内的文件操作
     └── agent.rs     # 对话历史和模型—工具循环
@@ -57,7 +60,9 @@ tests/agent-tests/
     ├── session.rs         # 会话文件往返、恢复和损坏存档验证
     ├── events.rs          # 执行事件顺序和结果关联验证
     ├── cli.rs             # 多会话命令流程与上下文隔离验证
-    └── model_interface.rs # 替换模型及历史传递验证
+    ├── model_interface.rs # 替换模型及历史传递验证
+    ├── provider.rs        # 统一入口、中立工具元数据与 AssistantTurn 验证
+    └── protocols.rs       # Responses / Messages 本地 HTTP 线协议验证
 ```
 
 根目录 Cargo workspace 统一管理主项目和测试 crate。业务实现仍集中在根项目；`src/lib.rs` 使用 `pub mod` 公开模块，`main.rs` 和测试通过 `rust_mini_agent::...` 使用它们。不提前添加配置层、数据库、长期记忆或 Web 服务。
@@ -79,6 +84,7 @@ tests/agent-tests/
 | 11 | `events.rs`、`agent.rs`、`main.rs` | Agent 发送工具事件，CLI 显示调用过程 | 实时看到工具名、参数、结果及调用 ID | 借用事件、FnMut、闭包和回调 |
 | 12 | `session/store.rs`、`main.rs` | 按 ID 保存多会话，再接列表、切换和自动保存 | 12.1～12.3 已完成，重启后可选择会话继续聊天 | 元信息、模块拆分、时间戳与路径校验 |
 | 13 | `tools.rs`、`tools/files.rs`、`message.rs` | JSON 参数和结果，增加乘除、时间与文件工具 | 读写修改闭环、工作目录限制、旧存档兼容 | serde_json::Value、泛型反序列化、路径与文件写入 |
+| 14 | `message.rs`、`tools.rs`、`llm/*.rs` | 协议中立 IR、工具元数据、统一入口与 Responses / Messages 适配器 | 三家协议都能通过本地 HTTP 测试往返，Agent 循环不变 | 结构体与 trait 对象、不透明状态的存取、协议适配 |
 
 每一步先完成一个可运行的小闭环，再进入下一步。测试集中写在 `tests/agent-tests/tests/`，通过公开接口验证行为，方便阅读实现时专注业务流程。
 
@@ -97,6 +103,7 @@ tests/agent-tests/
 - [第 11 步：工具执行事件](docs/eleventh-step.md)：已实现并验收，47 个离线测试通过，真实终端显示批量调用过程。
 - [第 12 步：多会话管理](docs/twelfth-step.md)：12.1～12.3 已实现并验收，61 个离线测试通过；支持独立存档、终端创建、列表、切换、旧存档导入、自动保存及失败重试。
 - [第 13 步：通用工具与文件操作](docs/thirteenth-step.md)：已实现并验收，71 个离线测试通过；默认 10 个工具，文件操作限制在 `workspace/`，存档写入版本 3 并兼容旧版。
+- [第 14 步：多协议分层](docs/fourteenth-step.md)：已实现并通过离线验收，85 个测试全绿；`AssistantTurn` 支持文本与工具调用共存，`llm/` 按协议拆分出 Chat / Responses / Messages，`Provider` 统一入口可选协议，存档版本 4 兼容旧版。
 
 每一步都按「阅读教程 → 手写代码 → 验收 → 同步文档 → 提交 commit」推进。每次提交包含本步实现及相关文档，方便开源读者沿提交历史复现学习过程。教程保留题目和验收要求，完成后补充结果与关键知识点；README 的进度与实际代码保持一致。
 
@@ -171,9 +178,11 @@ cargo test --workspace
 
 无需密钥的文件演示：`cargo run --example file_tools`，会创建 `workspace/demo-<时间>/note.txt`，依次写入、读取、精确修改并再次读取，文件保留供查看。真实终端可输入“请创建 notes 目录，在 notes/hello.txt 写入你好 Rust，再读取，最后把 Rust 改成 Agent 并重新读取”。参数中不用重复写 `workspace/`。
 
-工具参数使用 JSON 对象，成功结果使用 JSON 值，错误仍为字符串；新存档版本为 3，兼容版本 1、2 中的 `[a,b]` 算术参数并在读取时转换，原文件直到下一次保存才升级。旧版程序无法读取新存档，请使用当前版本继续会话。详细类型变化与文件操作边界见 [第 13 步](docs/thirteenth-step.md)。
+工具参数使用 JSON 对象，成功结果使用 JSON 值，错误仍为字符串；新存档版本为 4，兼容版本 1～3 的旧历史形状与 `[a,b]` 算术参数并在读取时转换，原文件直到下一次保存才升级。旧版程序无法读取新存档，请使用当前版本继续会话。详细类型变化与文件操作边界见 [第 13 步](docs/thirteenth-step.md)，多协议分层见 [第 14 步](docs/fourteenth-step.md)。
 
-模型回复使用 `ModelReply::ToolCalls(Vec<ToolCall>)`，可携带一个或多个请求。Agent 在同一轮内按顺序执行整批，再把每个调用 ID 对应的结果交给模型。显式执行真实多工具验收：`cargo run --example multi_tools`。
+模型回复使用 `AssistantTurn { text, tool_calls, provider_state }`，文本与工具调用可共存，可携带一个或多个请求。Agent 在同一轮内按顺序执行整批，再把每个调用 ID 对应的结果交给模型；只有无工具调用且文本非空时才算最终回答。显式执行真实多工具验收：`cargo run --example multi_tools`。
+
+三层协议适配器位于 `src/llm/`，通过 `Provider` 选择：`Provider::Chat { endpoint, api_key, model }`、`Provider::Responses { api_key, model }` 或 `Provider::Messages { api_key, model }`，`build()` 返回 `Box<dyn LanguageModel>` 可直接交给 `Agent::new`。Responses / Messages 目前只通过本地模拟 HTTP 测试验证，未发送真实 API 请求。
 
 真实模型示例位于 `examples/deepseek.rs`，设置 `DEEPSEEK_API_KEY`、`DEEPSEEK_MODEL` 后运行：
 

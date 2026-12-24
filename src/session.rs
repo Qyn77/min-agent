@@ -1,7 +1,7 @@
 //! 完整会话的本地保存与恢复；不保存模型配置或密钥。
 
 use crate::{
-    message::{HistoryEntry, ModelReply, Role},
+    message::{HistoryEntry, Role},
     tools::validate_calls,
 };
 use serde::{Deserialize, Serialize};
@@ -15,7 +15,7 @@ mod store;
 pub use store::{SessionMetadata, SessionStore, StoredSession};
 
 pub const DEFAULT_PATH: &str = ".sessions/current.json";
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 
 #[derive(Serialize)]
 struct SavedSession<'a> {
@@ -77,7 +77,8 @@ pub fn load(path: impl AsRef<Path>) -> Result<Vec<HistoryEntry>, String> {
     let bytes = fs::read(path).map_err(|_| "无法读取会话存档，请先 /save 或检查文件权限")?;
     let saved: LoadedSession =
         serde_json::from_slice(&bytes).map_err(|_| "会话存档 JSON 格式无效")?;
-    if !matches!(saved.version, 1 | VERSION) {
+    // 版本 1、3 的旧历史由 AssistantTurn 的兼容反序列化自动迁移。
+    if !matches!(saved.version, 1 | 3 | VERSION) {
         return Err("会话存档版本不支持".into());
     }
     validate_history(&saved.history)?;
@@ -94,13 +95,8 @@ pub fn validate_history(history: &[HistoryEntry]) -> Result<(), String> {
         }
         loop {
             match history.get(index) {
-                Some(HistoryEntry::ModelReply(ModelReply::Text(text)))
-                    if !text.trim().is_empty() =>
-                {
-                    index += 1;
-                    break;
-                }
-                Some(HistoryEntry::ModelReply(ModelReply::ToolCalls(calls))) => {
+                Some(HistoryEntry::ModelReply(turn)) if !turn.tool_calls.is_empty() => {
+                    let calls = &turn.tool_calls;
                     validate_calls(calls)?;
                     index += 1;
                     for call in calls {
@@ -114,6 +110,10 @@ pub fn validate_history(history: &[HistoryEntry]) -> Result<(), String> {
                             _ => return Err("存档工具结果缺失、顺序错误或 ID 不匹配".into()),
                         }
                     }
+                }
+                Some(HistoryEntry::ModelReply(turn)) if turn.final_text().is_some() => {
+                    index += 1;
+                    break;
                 }
                 _ => return Err("会话缺少最终回答或消息顺序无效".into()),
             }

@@ -1,6 +1,7 @@
 use rust_mini_agent::agent::Agent;
 use rust_mini_agent::llm::FakeLlm;
-use rust_mini_agent::message::{HistoryEntry, ModelReply, Role, ToolCall};
+use rust_mini_agent::message::{AssistantTurn, HistoryEntry, ModelReply, Role, ToolCall};
+use rust_mini_agent::session;
 
 fn call(name: &str) -> ModelReply {
     ModelReply::ToolCalls(vec![ToolCall {
@@ -20,16 +21,12 @@ fn executes_tool_and_records_ordered_history() {
     assert_eq!(history.len(), 4);
     assert!(matches!(&history[0], HistoryEntry::Message(message)
         if matches!(message.role, Role::User) && message.content == "计算 2 + 3"));
-    assert!(
-        matches!(&history[1], HistoryEntry::ModelReply(ModelReply::ToolCalls(calls))
-        if calls.len() == 1 && calls[0].id == "test_call" && calls[0].name == "add")
-    );
+    assert!(matches!(&history[1], HistoryEntry::ModelReply(turn)
+        if turn.tool_calls.len() == 1 && turn.tool_calls[0].id == "test_call" && turn.tool_calls[0].name == "add"));
     assert!(matches!(&history[2], HistoryEntry::ToolResult(result)
         if result.call_id == "test_call" && result.outcome == Ok(serde_json::json!(5))));
-    assert!(
-        matches!(&history[3], HistoryEntry::ModelReply(ModelReply::Text(text))
-        if text == "结果是 5")
-    );
+    assert!(matches!(&history[3], HistoryEntry::ModelReply(turn)
+        if turn.final_text() == Some("结果是 5")));
 }
 
 #[test]
@@ -57,14 +54,14 @@ fn round_limit_stops_before_consuming_final_reply() {
 
 #[test]
 fn model_error_exits_without_inventing_a_reply() {
-    let mut agent = Agent::new(FakeLlm::new(vec![]), 2);
+    let mut agent = Agent::new(FakeLlm::empty(), 2);
     assert_eq!(agent.run("你好".into()), Err("没有消息".into()));
     assert_eq!(agent.history().len(), 1);
 }
 
 #[test]
 fn zero_round_limit_rejects_input_without_changing_history() {
-    let mut agent = Agent::new(FakeLlm::new(vec![]), 0);
+    let mut agent = Agent::new(FakeLlm::empty(), 0);
     assert_eq!(agent.run("你好".into()), Err("最大轮数必须大于 0".into()));
     assert!(agent.history().is_empty());
 }
@@ -96,7 +93,7 @@ fn failed_tool_does_not_skip_other_calls_in_the_batch() {
     assert_eq!(agent.run("执行两个工具".into()), Ok("部分成功".into()));
     assert_eq!(agent.history().len(), 5);
     assert!(
-        matches!(&agent.history()[1], HistoryEntry::ModelReply(ModelReply::ToolCalls(calls)) if calls.len() == 2)
+        matches!(&agent.history()[1], HistoryEntry::ModelReply(turn) if turn.tool_calls.len() == 2)
     );
     assert!(
         matches!(&agent.history()[2], HistoryEntry::ToolResult(result) if result.call_id == "add_id" && result.outcome == Err("未知工具".into()))
@@ -138,4 +135,26 @@ fn empty_or_ambiguous_batches_are_rejected_before_recording_calls() {
         assert!(agent.run("无效批次".into()).is_err());
         assert_eq!(agent.history().len(), 1);
     }
+}
+
+#[test]
+fn process_text_and_tool_calls_can_coexist_without_becoming_the_final_answer() {
+    let mixed = AssistantTurn {
+        text: Some("我先查一下".into()),
+        tool_calls: vec![ToolCall {
+            id: "mixed_call".into(),
+            name: "add".into(),
+            args: serde_json::json!({"a":2,"b":3}),
+        }],
+        provider_state: None,
+    };
+    let model = FakeLlm::new(vec![mixed, AssistantTurn::text("结果是 5")]);
+    let mut agent = Agent::new(model, 2);
+    assert_eq!(agent.run("计算 2 + 3".into()), Ok("结果是 5".into()));
+    assert_eq!(agent.history().len(), 4);
+    assert!(matches!(&agent.history()[1], HistoryEntry::ModelReply(turn)
+            if turn.text.as_deref() == Some("我先查一下")
+            && turn.tool_calls.len() == 1
+            && turn.final_text().is_none()));
+    session::validate_history(agent.history()).unwrap();
 }

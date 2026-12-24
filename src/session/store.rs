@@ -10,7 +10,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -138,7 +138,8 @@ impl SessionStore {
         let bytes = fs::read(self.path(id)?).map_err(|_| "无法读取指定会话")?;
         let session: StoredSession =
             serde_json::from_slice(&bytes).map_err(|_| "会话存档 JSON 格式无效")?;
-        if !matches!(session.version, 2 | VERSION) {
+        // 版本 2、3 的旧历史由 AssistantTurn 的兼容反序列化自动迁移。
+        if !matches!(session.version, 2 | 3 | VERSION) {
             return Err("会话存档版本不支持".into());
         }
         if session.metadata.id != id

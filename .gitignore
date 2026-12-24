@@ -1,6 +1,19 @@
+# Rust 构建产物
 /target/
+
+# 本地运行数据：会话存档、文件工具工作区、助手工作记录
 /.sessions/
 /workspace/
+/.workbuddy/
+
+# 密钥与本地配置；.env.example 是模板，需要入库
 .env
 .env.*
 !.env.example
+
+# 编辑器与操作系统杂物
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp

@@ -2,7 +2,7 @@
 
 use crate::events::AgentEvent;
 use crate::llm::LanguageModel;
-use crate::message::{HistoryEntry, Message, ModelReply, Role};
+use crate::message::{HistoryEntry, Message, Role};
 use crate::tools::{ToolExecutor, validate_calls};
 
 pub struct Agent<M: LanguageModel> {
@@ -57,30 +57,26 @@ impl<M: LanguageModel> Agent<M> {
 
         // 一轮表示一次模型调用，工具执行不额外占用一轮。
         for _ in 0..self.max_rounds {
-            let reply = self.model.chat(&self.history)?;
-            match reply {
-                ModelReply::Text(text) => {
-                    // 一份文本进入历史，另一份交还调用方。
-                    self.history
-                        .push(HistoryEntry::ModelReply(ModelReply::Text(text.clone())));
-                    return Ok(text);
-                }
-                ModelReply::ToolCalls(calls) => {
-                    // 在执行前校验整批，避免空请求或重复 ID 造成结果关联不清。
-                    validate_calls(&calls)?;
-                    self.history
-                        .push(HistoryEntry::ModelReply(ModelReply::ToolCalls(
-                            calls.clone(),
-                        )));
-                    // 一条模型消息保存整个请求列表，随后每个调用对应一条结果。
-                    for call in calls {
-                        on_event(AgentEvent::ToolStarted(&call));
-                        let result = self.tools.execute_call(call);
-                        on_event(AgentEvent::ToolFinished(&result));
-                        // 某个工具失败也记录结果，继续完成其他调用。
-                        self.history.push(HistoryEntry::ToolResult(result));
-                    }
-                }
+            let turn = self.model.chat(&self.history)?;
+            if turn.tool_calls.is_empty() {
+                // 只有无工具调用且文本非空时才算最终回答；过程文本不在此返回。
+                let answer = turn
+                    .final_text()
+                    .ok_or("模型回复缺少非空文本或工具调用")?
+                    .to_string();
+                self.history.push(HistoryEntry::ModelReply(turn));
+                return Ok(answer);
+            }
+            // 在执行前校验整批，避免空请求或重复 ID 造成结果关联不清。
+            validate_calls(&turn.tool_calls)?;
+            // 一条模型消息保存过程文本与整个请求列表，随后每个调用对应一条结果。
+            self.history.push(HistoryEntry::ModelReply(turn.clone()));
+            for call in turn.tool_calls {
+                on_event(AgentEvent::ToolStarted(&call));
+                let result = self.tools.execute_call(call);
+                on_event(AgentEvent::ToolFinished(&result));
+                // 某个工具失败也记录结果，继续完成其他调用。
+                self.history.push(HistoryEntry::ToolResult(result));
             }
         }
 

@@ -7,8 +7,8 @@ use std::{
 
 use rust_mini_agent::{
     agent::Agent,
-    llm::{DeepSeekLlm, LanguageModel},
-    message::{HistoryEntry, Message, ModelReply, Role},
+    llm::{ChatLlm, DeepSeekLlm, LanguageModel},
+    message::{HistoryEntry, Message, Role},
 };
 use serde_json::{Value, json};
 
@@ -246,7 +246,7 @@ fn plain_text_accepts_absent_or_null_tool_calls() {
         let body = json!({"choices":[{"finish_reason":"stop", "message":message}]}).to_string();
         let (endpoint, server) = server(vec![(200, body)], Duration::ZERO);
         assert!(
-            matches!(client(&endpoint).chat(&history()), Ok(ModelReply::Text(text)) if text == "你好")
+            matches!(client(&endpoint).chat(&history()), Ok(turn) if turn.final_text() == Some("你好"))
         );
         server.join().unwrap();
     }
@@ -487,10 +487,8 @@ fn valid_single_call_preserves_id_name_and_arguments() {
         )],
         Duration::ZERO,
     );
-    assert!(
-        matches!(client(&endpoint).chat(&history()), Ok(ModelReply::ToolCalls(calls))
-        if calls.len() == 1 && calls[0].id == "remote_call" && calls[0].name == "add" && calls[0].args == serde_json::json!({"a":-2,"b":3}))
-    );
+    assert!(matches!(client(&endpoint).chat(&history()), Ok(turn)
+        if turn.tool_calls.len() == 1 && turn.tool_calls[0].id == "remote_call" && turn.tool_calls[0].name == "add" && turn.tool_calls[0].args == serde_json::json!({"a":-2,"b":3})));
     server.join().unwrap();
 }
 
@@ -621,4 +619,42 @@ fn malformed_second_file_call_prevents_the_first_write() {
     assert!(!dir.0.join("note.txt").exists());
     assert_eq!(agent.history().len(), 1);
     server.join().unwrap();
+}
+
+#[test]
+fn mixed_content_and_tool_calls_keep_process_text_in_replayed_history() {
+    let mixed = json!({"choices":[{"finish_reason":"tool_calls","message":{
+        "role":"assistant", "content":"我先算一下",
+        "tool_calls":[call(r#"{"a":2,"b":3}"#)]
+    }}]})
+    .to_string();
+    let (endpoint, server) = server(
+        vec![
+            (200, mixed),
+            (200, reply(json!("结果是 5"), json!([]), "stop")),
+        ],
+        Duration::ZERO,
+    );
+    let mut agent = Agent::new(client(&endpoint), 2);
+    assert_eq!(agent.run("计算 2 + 3".into()), Ok("结果是 5".into()));
+    let requests = server.join().unwrap();
+    assert_eq!(requests[1]["messages"][2]["content"], "我先算一下");
+    assert_eq!(
+        requests[1]["messages"][2]["tool_calls"][0]["id"],
+        "remote_call"
+    );
+}
+
+#[test]
+fn openai_compatible_preset_omits_deepseek_specific_fields() {
+    let (endpoint, server) = server(
+        vec![(200, reply(json!("你好"), json!([]), "stop"))],
+        Duration::ZERO,
+    );
+    let model =
+        ChatLlm::openai_compatible(&endpoint, "test-only-key".into(), "test-model".into()).unwrap();
+    let mut agent = Agent::new(model, 1);
+    assert_eq!(agent.run("你好".into()), Ok("你好".into()));
+    let requests = server.join().unwrap();
+    assert!(requests[0].get("thinking").is_none());
 }

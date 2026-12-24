@@ -1,5 +1,7 @@
 # 第 2 步：写一个假模型
 
+> 后续说明（第 14 步）：`src/llm.rs` 已重组为 `src/llm/mod.rs`，`FakeLlm` 的返回值也由 `ModelReply` 升级为 `AssistantTurn`。本步保留当时的写法与思路，当前结构见 [第 14 步](fourteenth-step.md)。
+
 前置条件：完成 [第 1 步](first-step.md)。本步状态：已验收，成功和错误分支均已运行验证。
 
 本轮只改 `src/llm.rs` 和 `src/main.rs`。目标是按顺序取出预设回复，先不联网。假模型不会理解问题，它帮助我们观察调用过程，后面再用于验证 Agent 循环。

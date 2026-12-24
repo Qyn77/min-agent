@@ -36,13 +36,19 @@ fn main() {
             HistoryEntry::Message(message) => {
                 println!("{:?}：{}", message.role, message.content)
             }
-            HistoryEntry::ModelReply(ModelReply::Text(text)) => println!("模型回答：{}", text),
-            HistoryEntry::ModelReply(ModelReply::ToolCalls(calls)) => {
-                for call in calls {
-                    println!(
-                        "模型请求工具：ID={}，名称={}，参数={:?}",
-                        call.id, call.name, call.args
-                    );
+            HistoryEntry::ModelReply(turn) => {
+                if turn.tool_calls.is_empty() {
+                    println!("模型回答：{}", turn.text.as_deref().unwrap_or(""));
+                } else {
+                    if let Some(text) = &turn.text {
+                        println!("模型过程说明：{}", text);
+                    }
+                    for call in &turn.tool_calls {
+                        println!(
+                            "模型请求工具：ID={}，名称={}，参数={:?}",
+                            call.id, call.name, call.args
+                        );
+                    }
                 }
             }
             HistoryEntry::ToolResult(result) => {

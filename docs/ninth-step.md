@@ -1,5 +1,7 @@
 # 第 9 步：一条回复调用多个工具
 
+> 后续说明（第 14 步）：`ModelReply::ToolCalls` 分支已改为 `AssistantTurn` 的 `turn.tool_calls`，模型适配器迁至 `src/llm/chat.rs`。本步保留当时的写法，当前结构见 [第 14 步](fourteenth-step.md)。
+
 前置条件：完成 [第 8 步](eighth-step.md)。当前状态：已实现并验收。
 
 用户要求分别计算两个互不依赖的结果时，模型可以在同一条回复里提出多个工具请求。本步让 Agent 保留整批请求，逐个执行并关联结果，再交给模型继续回答。
