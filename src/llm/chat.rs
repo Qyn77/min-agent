@@ -1,8 +1,9 @@
 //! Chat Completions 协议适配器。
 //!
-//! DeepSeek 及多数兼容厂商共用这一套线协议，差别只在端点、模型名与少量扩展字段。
+//! 只实现线协议本身：把中立历史转成 `messages[]` 与 `tools[]`，并把响应解析回
+//! `AssistantTurn`。端点、密钥、模型名和额外字段均由上层传入。
 
-use std::{env, time::Duration};
+use std::time::Duration;
 
 use reqwest::blocking::Client;
 use serde::Deserialize;
@@ -14,51 +15,25 @@ use crate::{
     tools::{self, ToolMeta},
 };
 
-use super::{LanguageModel, http_client, parse_endpoint, validate_key_header};
-
-const DEEPSEEK_ENDPOINT: &str = "https://api.deepseek.com/chat/completions";
+use super::{
+    LanguageModel, http_client, merge_extra_body, normalize_extra_body, parse_endpoint,
+    validate_key_header,
+};
 
 pub struct ChatLlm {
     client: Client,
     endpoint: reqwest::Url,
     api_key: String,
     model: String,
-    provider_name: &'static str,
-    extra: Option<Value>,
+    extra_body: Option<Value>,
 }
 
-/// 兼容旧名称：DeepSeek 是 Chat Completions 家族的一个具体配置。
-pub type DeepSeekLlm = ChatLlm;
-
 impl ChatLlm {
-    pub fn from_env() -> Result<Self, String> {
-        let key = env::var("DEEPSEEK_API_KEY").map_err(|_| "缺少环境变量 DEEPSEEK_API_KEY")?;
-        let model = env::var("DEEPSEEK_MODEL").map_err(|_| "缺少环境变量 DEEPSEEK_MODEL")?;
-        Self::new(key, model)
-    }
-
-    /// DeepSeek 默认配置。
-    pub fn new(api_key: String, model: String) -> Result<Self, String> {
-        Self::with_endpoint(api_key, model, DEEPSEEK_ENDPOINT, Duration::from_secs(60))
-    }
-
-    /// 通用 OpenAI 兼容端点：不附带 DeepSeek 特有的扩展字段。
-    pub fn openai_compatible(
-        endpoint: &str,
-        api_key: String,
-        model: String,
-    ) -> Result<Self, String> {
-        let mut llm = Self::with_endpoint(api_key, model, endpoint, Duration::from_secs(60))?;
-        llm.provider_name = "Chat Completions";
-        llm.extra = None;
-        Ok(llm)
-    }
-
-    /// 可指定端点与超时，便于独立测试 crate 使用本地 HTTP 服务。
+    /// 指定端点与超时，便于上层配置或使用本地 HTTP 服务做测试。
     pub fn with_endpoint(
+        endpoint: &str,
         api_key: String,
         model: String,
-        endpoint: &str,
         timeout: Duration,
     ) -> Result<Self, String> {
         if api_key.trim().is_empty() || model.trim().is_empty() {
@@ -72,9 +47,14 @@ impl ChatLlm {
             endpoint,
             api_key,
             model,
-            provider_name: "DeepSeek",
-            extra: Some(json!({"thinking":{"type":"disabled"}})),
+            extra_body: None,
         })
+    }
+
+    /// 合并额外的请求体顶层字段，例如服务商可选的开关。
+    pub fn with_extra_body(mut self, extra: Option<Value>) -> Result<Self, String> {
+        self.extra_body = normalize_extra_body(extra)?;
+        Ok(self)
     }
 }
 
@@ -101,7 +81,7 @@ impl LanguageModel for ChatLlm {
         if history.is_empty() {
             return Err("对话历史不能为空".into());
         }
-        let body = self.request_body(history);
+        let body = self.request_body(history)?;
         let response = self
             .client
             .post(self.endpoint.clone())
@@ -110,24 +90,20 @@ impl LanguageModel for ChatLlm {
             .send()
             .map_err(|error| {
                 if error.is_timeout() {
-                    format!("{} 请求超时", self.provider_name)
+                    "请求超时".to_string()
                 } else {
-                    format!("{} 网络请求失败", self.provider_name)
+                    "网络请求失败".to_string()
                 }
             })?;
         if !response.status().is_success() {
             // 服务端错误正文可能回显输入；这里只报告状态码。
-            return Err(format!(
-                "{} HTTP 错误：{}",
-                self.provider_name,
-                response.status().as_u16()
-            ));
+            return Err(format!("HTTP 错误：{}", response.status().as_u16()));
         }
         let response: ChatResponse = response.json().map_err(|error| {
             if error.is_timeout() {
-                format!("{} 请求超时", self.provider_name)
+                "请求超时"
             } else {
-                format!("{} 响应不是有效的协议 JSON", self.provider_name)
+                "响应不是有效的协议 JSON"
             }
         })?;
         parse_reply(response)
@@ -135,7 +111,7 @@ impl LanguageModel for ChatLlm {
 }
 
 impl ChatLlm {
-    fn request_body(&self, history: &[HistoryEntry]) -> Value {
+    fn request_body(&self, history: &[HistoryEntry]) -> Result<Value, String> {
         // 每次请求只添加一次，不写进 Agent 历史，因此 /clear 后也仍然生效。
         let mut messages = vec![json!({"role":"system", "content":system_prompt(&self.model)})];
         messages.extend(history.iter().map(|entry| match entry {
@@ -165,12 +141,8 @@ impl ChatLlm {
             "model":self.model, "messages":messages, "stream":false,
             "tools":tool_definitions(&tools::metadata()),
         });
-        if let (Some(map), Some(extra)) = (body.as_object_mut(), &self.extra) {
-            for (key, value) in extra.as_object().into_iter().flatten() {
-                map.insert(key.clone(), value.clone());
-            }
-        }
-        body
+        merge_extra_body(&mut body, &self.extra_body)?;
+        Ok(body)
     }
 }
 
@@ -210,12 +182,12 @@ struct FunctionCall {
 fn parse_reply(response: ChatResponse) -> Result<AssistantTurn, String> {
     let mut choices = response.choices;
     if choices.len() != 1 {
-        return Err("DeepSeek 响应必须包含一个 choice".into());
+        return Err("响应必须包含一个 choice".into());
     }
     let choice = choices.remove(0);
     let message = choice.message;
     if message.role != "assistant" {
-        return Err("DeepSeek 响应角色不是 assistant".into());
+        return Err("响应角色不是 assistant".into());
     }
     let text = message.content.filter(|text| !text.trim().is_empty());
     let tool_calls = message.tool_calls.unwrap_or_default();
@@ -239,7 +211,7 @@ fn parse_reply(response: ChatResponse) -> Result<AssistantTurn, String> {
             })
             .collect::<Result<_, String>>()?;
         tools::validate_calls(&calls)?;
-        // content 与 tool_calls 共存时保留过程文本，Candidate 不会把它当作最终回答。
+        // content 与 tool_calls 共存时保留过程文本，Agent 不会把它当作最终回答。
         return Ok(AssistantTurn {
             text,
             tool_calls: calls,

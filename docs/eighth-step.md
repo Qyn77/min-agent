@@ -1,6 +1,6 @@
 # 第 8 步：增加减法工具并统一注册
 
-> 后续说明（第 14 步）：`tools::definitions()` 改为委托 `llm::chat::tool_definitions(&tools::metadata())`，`tools` 只提供协议中立的工具元数据，Chat 外壳移入 `src/llm/chat.rs`。当前结构见 [第 14 步](fourteenth-step.md)。
+> 后续说明（第 14 步）：`tools::definitions()` 改为委托 `llm::chat::tool_definitions(&tools::metadata())`，`tools` 只提供协议中立的工具元数据，Chat 外壳移入 `src/llm/chat.rs`；真实模型示例已改名为 `examples/chat.rs`。当前结构见 [第 14 步](fourteenth-step.md)。
 
 前置条件：完成 [第 7 步](seventh-step.md)。当前状态：已实现并验收。
 

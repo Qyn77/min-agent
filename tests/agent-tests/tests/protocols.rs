@@ -1,4 +1,4 @@
-//! 用本地模拟 HTTP 服务验证 Responses 与 Anthropic Messages 两个适配器的线协议。
+//! 用本地模拟 HTTP 服务验证 Responses 与 Messages 两个适配器的线协议。
 
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -125,9 +125,9 @@ fn responses_adapter_round_trips_calls_results_and_replays_output_items() {
         (200, responses_text("结果是 5")),
     ]);
     let model = ResponsesLlm::with_endpoint(
-        "test-only-key".into(),
-        "gpt-5".into(),
         &format!("{base}/v1/responses"),
+        "test-only-key".into(),
+        "test-model".into(),
         Duration::from_secs(2),
     )
     .unwrap();
@@ -140,12 +140,12 @@ fn responses_adapter_round_trips_calls_results_and_replays_output_items() {
         requests[0].header("authorization"),
         Some("Bearer test-only-key")
     );
-    assert_eq!(requests[0].body["model"], "gpt-5");
+    assert_eq!(requests[0].body["model"], "test-model");
     assert!(
         requests[0].body["instructions"]
             .as_str()
             .unwrap()
-            .contains("gpt-5")
+            .contains("test-model")
     );
     assert_eq!(requests[0].body["store"], false);
     assert_eq!(requests[0].body["input"][0]["role"], "user");
@@ -193,9 +193,9 @@ fn responses_adapter_stores_function_call_output_error_and_rejects_bad_status() 
         (200, responses_text("结果超出范围")),
     ]);
     let model = ResponsesLlm::with_endpoint(
-        "test-only-key".into(),
-        "gpt-5".into(),
         &format!("{base}/v1/responses"),
+        "test-only-key".into(),
+        "test-model".into(),
         Duration::from_secs(2),
     )
     .unwrap();
@@ -221,9 +221,9 @@ fn responses_adapter_stores_function_call_output_error_and_rejects_bad_status() 
     ] {
         let (base, handle) = server(vec![(status, body.to_string())]);
         let mut model = ResponsesLlm::with_endpoint(
-            "test-only-key".into(),
-            "gpt-5".into(),
             &format!("{base}/v1/responses"),
+            "test-only-key".into(),
+            "test-model".into(),
             Duration::from_secs(2),
         )
         .unwrap();
@@ -261,9 +261,9 @@ fn messages_adapter_round_trips_tool_use_and_merges_results_into_user_message() 
         (200, messages_text("结果是 5")),
     ]);
     let model = MessagesLlm::with_endpoint(
-        "test-only-key".into(),
-        "claude-test".into(),
         &format!("{base}/v1/messages"),
+        "test-only-key".into(),
+        "test-model".into(),
         Duration::from_secs(2),
     )
     .unwrap();
@@ -274,13 +274,13 @@ fn messages_adapter_round_trips_tool_use_and_merges_results_into_user_message() 
     assert_eq!(requests[0].path, "/v1/messages");
     assert_eq!(requests[0].header("x-api-key"), Some("test-only-key"));
     assert_eq!(requests[0].header("anthropic-version"), Some("2023-06-01"));
-    assert_eq!(requests[0].body["model"], "claude-test");
+    assert_eq!(requests[0].body["model"], "test-model");
     assert_eq!(requests[0].body["max_tokens"], 4096);
     assert!(
         requests[0].body["system"]
             .as_str()
             .unwrap()
-            .contains("claude-test")
+            .contains("test-model")
     );
     assert_eq!(requests[0].body["tools"][0]["name"], "add");
     assert!(requests[0].body["tools"][0]["input_schema"].is_object());
@@ -332,9 +332,9 @@ fn messages_adapter_marks_tool_errors_and_rejects_abnormal_stop_reasons() {
         (200, messages_text("工具不可用")),
     ]);
     let model = MessagesLlm::with_endpoint(
-        "test-only-key".into(),
-        "claude-test".into(),
         &format!("{base}/v1/messages"),
+        "test-only-key".into(),
+        "test-model".into(),
         Duration::from_secs(2),
     )
     .unwrap();
@@ -367,9 +367,9 @@ fn messages_adapter_marks_tool_errors_and_rejects_abnormal_stop_reasons() {
     ] {
         let (base, handle) = server(vec![(status, body.to_string())]);
         let mut model = MessagesLlm::with_endpoint(
-            "test-only-key".into(),
-            "claude-test".into(),
             &format!("{base}/v1/messages"),
+            "test-only-key".into(),
+            "test-model".into(),
             Duration::from_secs(2),
         )
         .unwrap();
@@ -395,9 +395,9 @@ fn messages_adapter_sends_parallel_results_as_one_user_message_with_all_ids() {
         (200, messages_text("20 和 23")),
     ]);
     let model = MessagesLlm::with_endpoint(
-        "test-only-key".into(),
-        "claude-test".into(),
         &format!("{base}/v1/messages"),
+        "test-only-key".into(),
+        "test-model".into(),
         Duration::from_secs(2),
     )
     .unwrap();
@@ -422,9 +422,9 @@ fn messages_adapter_sends_parallel_results_as_one_user_message_with_all_ids() {
 fn adapters_send_mixed_process_text_to_the_model_but_never_return_it_as_answer() {
     let (base, handle) = server(vec![(200, messages_call())]);
     let mut model = MessagesLlm::with_endpoint(
-        "test-only-key".into(),
-        "claude-test".into(),
         &format!("{base}/v1/messages"),
+        "test-only-key".into(),
+        "test-model".into(),
         Duration::from_secs(2),
     )
     .unwrap();
@@ -436,9 +436,9 @@ fn adapters_send_mixed_process_text_to_the_model_but_never_return_it_as_answer()
 
     let (base, handle) = server(vec![(200, responses_text("你好"))]);
     let mut model = ResponsesLlm::with_endpoint(
-        "test-only-key".into(),
-        "gpt-5".into(),
         &format!("{base}/v1/responses"),
+        "test-only-key".into(),
+        "test-model".into(),
         Duration::from_secs(2),
     )
     .unwrap();
@@ -460,9 +460,9 @@ fn tool_call_batches_from_either_protocol_are_validated_as_a_whole() {
     .to_string();
     let (base, handle) = server(vec![(200, duplicated)]);
     let mut model = MessagesLlm::with_endpoint(
-        "test-only-key".into(),
-        "claude-test".into(),
         &format!("{base}/v1/messages"),
+        "test-only-key".into(),
+        "test-model".into(),
         Duration::from_secs(2),
     )
     .unwrap();
@@ -478,9 +478,9 @@ fn tool_call_batches_from_either_protocol_are_validated_as_a_whole() {
     .to_string();
     let (base, handle) = server(vec![(200, bad_args)]);
     let mut model = ResponsesLlm::with_endpoint(
-        "test-only-key".into(),
-        "gpt-5".into(),
         &format!("{base}/v1/responses"),
+        "test-only-key".into(),
+        "test-model".into(),
         Duration::from_secs(2),
     )
     .unwrap();

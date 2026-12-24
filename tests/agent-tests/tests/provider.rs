@@ -1,38 +1,28 @@
 use rust_mini_agent::{
     agent::Agent,
-    llm::{LanguageModel, MessagesLlm, Provider, ResponsesLlm},
+    llm::{LanguageModel, Provider},
     message::{AssistantTurn, HistoryEntry, Message, Role, ToolCall},
     tools,
 };
 
 #[test]
 fn provider_builds_every_protocol_adapter_and_validates_configuration() {
-    // 三种协议都能通过统一入口构造，且共享同样的配置校验。
-    for build in [
-        |endpoint: &str| {
-            Provider::Chat {
-                endpoint: endpoint.into(),
-                api_key: "test-only-key".into(),
-                model: "test-model".into(),
-            }
-            .build()
-        },
-        |_: &str| {
-            Provider::Responses {
-                api_key: "test-only-key".into(),
-                model: "gpt-5".into(),
-            }
-            .build()
-        },
-        |_: &str| {
-            Provider::Messages {
-                api_key: "test-only-key".into(),
-                model: "claude".into(),
-            }
-            .build()
-        },
+    let endpoint = "http://127.0.0.1:1/v1/chat/completions";
+    // 三种协议都通过统一入口构造，端点、密钥与模型名全部由调用方传入。
+    for provider in [
+        Provider::chat(endpoint, "test-only-key", "test-model"),
+        Provider::responses(
+            "http://127.0.0.1:1/v1/responses",
+            "test-only-key",
+            "test-model",
+        ),
+        Provider::messages(
+            "http://127.0.0.1:1/v1/messages",
+            "test-only-key",
+            "test-model",
+        ),
     ] {
-        let mut model = build("http://127.0.0.1:1/chat/completions").unwrap();
+        let mut model = provider.build().unwrap();
         assert_eq!(model.chat(&[]).unwrap_err(), "对话历史不能为空");
         // 动态选择的模型可以直接交给 Agent，无需修改循环代码。
         let mut agent = Agent::new(model, 1);
@@ -41,46 +31,26 @@ fn provider_builds_every_protocol_adapter_and_validates_configuration() {
     }
 
     for error in [
-        Provider::Chat {
-            endpoint: "http://example.com/chat".into(),
-            api_key: "k".into(),
-            model: "m".into(),
-        }
-        .build()
-        .err(),
-        Provider::Responses {
-            api_key: "".into(),
-            model: "m".into(),
-        }
-        .build()
-        .err(),
-        Provider::Messages {
-            api_key: "k".into(),
-            model: " ".into(),
-        }
-        .build()
-        .err(),
+        Provider::chat("http://example.com/chat", "k", "m")
+            .build()
+            .err(),
+        Provider::chat(endpoint, "", "m").build().err(),
+        Provider::responses(endpoint, "k", " ").build().err(),
+        Provider::messages(endpoint, "k\ninvalid", "m")
+            .build()
+            .err(),
+        Provider::chat(endpoint, "k", "m")
+            .with_extra_body(serde_json::json!([1]))
+            .build()
+            .err(),
     ] {
         assert!(error.is_some());
     }
-
     assert!(
-        ResponsesLlm::with_endpoint(
-            "key".into(),
-            "model".into(),
-            "http://example.com/v1/responses",
-            std::time::Duration::from_secs(1)
-        )
-        .is_err()
-    );
-    assert!(
-        MessagesLlm::with_endpoint(
-            "key\ninvalid".into(),
-            "model".into(),
-            "https://api.anthropic.com/v1/messages",
-            std::time::Duration::from_secs(1)
-        )
-        .is_err()
+        Provider::chat(endpoint, "k", "m")
+            .with_extra_body(serde_json::json!({"thinking":{"type":"disabled"}}))
+            .build()
+            .is_ok()
     );
 }
 

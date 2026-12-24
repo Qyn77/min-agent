@@ -92,9 +92,9 @@ Messages:  {name, description, "input_schema": parameters}
 ```text
 src/llm/
 ├── mod.rs        # trait LanguageModel、FakeLlm、统一入口 Provider、共享 HTTP 辅助
-├── chat.rs       # Chat Completions：DeepSeek 预设 + openai_compatible
-├── responses.rs  # OpenAI Responses API
-└── messages.rs   # Anthropic Messages API
+├── chat.rs       # Chat Completions 协议
+├── responses.rs  # Responses 协议
+└── messages.rs   # Messages 协议
 ```
 
 三个适配器实现同一个 trait，签名统一为：
@@ -107,7 +107,7 @@ pub trait LanguageModel {
 
 每个文件的内部结构一致：`request_body()` 把中立历史转成本协议 JSON，`parse_reply()` 把响应转回 `AssistantTurn`。公共部分（禁重定向、超时、HTTPS 校验、密钥头校验、错误信息不泄露密钥）收在 `mod.rs` 的 `http_client` / `parse_endpoint` / `validate_key_header` 里，协议文件只留差异。
 
-`chat.rs` 里 `ChatLlm` 承载原来的 DeepSeek 逻辑，`DeepSeekLlm` 保留为类型别名；新增 `openai_compatible()` 预设，去掉 DeepSeek 特有的 `thinking` 字段，方便接 Qwen、Kimi 等兼容厂商。
+适配器里不写死任何服务商：端点和密钥由构造参数传入，协议之外的可选请求字段用 `with_extra_body(Some(json!(...)))` 交给调用方决定，适配器不会自作主张地发送某个厂商的特有开关。
 
 ## 14.5：三家协议差在哪
 
@@ -133,19 +133,19 @@ pub trait LanguageModel {
 
 ## 14.6：统一入口 `Provider`
 
-调用方只需要选协议：
+调用方只需要选协议并给出全部连接配置：
 
 ```rust
-let model = Provider::Chat {
-    endpoint: "https://api.deepseek.com/chat/completions".into(),
-    api_key: key,
-    model: "deepseek-chat".into(),
-}.build()?;
+let model = Provider::chat("https://api.example.com/v1/chat/completions", &key, "your-model")
+    .with_extra_body(json!({"thinking":{"type":"disabled"}})) // 可选
+    .build()?;
 
 let mut agent = Agent::new(model, 10);
 ```
 
-`Provider` 的 `build()` 返回 `Box<dyn LanguageModel>`，并补上 `impl LanguageModel for Box<dyn LanguageModel>`，因此动态选择的结果可以直接交给 `Agent`。新增协议时：加一个 `llm/<proto>.rs`，在 `Provider` 里加一个变体和分支，其余不动。`main.rs` 仍用 `ChatLlm::from_env()`，保留零成本单态化；`Provider` 面向需要动态选择的调用方。
+`Provider::chat` / `responses` / `messages` 三个构造器签名一致，`build()` 返回 `Box<dyn LanguageModel>`；配合 `impl LanguageModel for Box<dyn LanguageModel>`，动态选择的结果可以直接交给 `Agent`。新增协议时：加一个 `llm/<proto>.rs`，在 `Provider` 里加一个变体、构造器和分支，其余不动。
+
+上层配置集中在 `config.rs`：`ModelConfig::from_env()` 读取 `LLM_PROTOCOL`（chat / responses / messages 之一）、`LLM_ENDPOINT`、`LLM_API_KEY`、`LLM_MODEL`，以及可选的 `LLM_EXTRA_BODY`（JSON 文本，合并到请求体顶层）。适配器本身没有 `from_env`、没有默认端点、没有厂商专属字段。
 
 ## 14.7：存档兼容
 
@@ -166,28 +166,21 @@ let mut agent = Agent::new(model, 10);
 cargo test --workspace
 ```
 
-真实模型：
+真实模型（先在 `.env` 或环境变量中配置 `LLM_PROTOCOL`、`LLM_ENDPOINT`、`LLM_API_KEY`、`LLM_MODEL`）：
 
 ```sh
-cargo run --example deepseek -- "请调用加法工具计算 17 + 26"
+cargo run --example chat -- "请调用加法工具计算 17 + 26"
 ```
 
-Responses / Messages 目前只通过本地模拟 HTTP 测试验证，未发送真实 API 请求。要接入时在 `.env` 配置对应变量：
-
-```text
-OPENAI_API_KEY=...
-OPENAI_MODEL=gpt-5
-ANTHROPIC_API_KEY=...
-ANTHROPIC_MODEL=claude-...
-```
+切换协议只改 `LLM_PROTOCOL` 和对应的端点、模型名；Responses / Messages 目前只通过本地模拟 HTTP 测试验证，未发送真实 API 请求。
 
 ## 验收记录
 
 独立测试 crate 共 85 个测试通过（原 71 + 新增 14），其中与这一步相关的：
 
-- `provider.rs`：统一入口三种协议均可构造，共享配置校验；动态选择的模型可直接交给 Agent；工具元数据中立且与 Chat 外壳逐项对应；`AssistantTurn` 往返、`provider_state` 保留；v1～v3 旧 JSON 形状兼容。
+- `provider.rs`：统一入口三种协议均可构造，共享配置校验；动态选择的模型可直接交给 Agent；工具元数据中立且与 Chat 外壳逐项对应；`AssistantTurn` 往返、`provider_state` 保留；v1～v3 旧 JSON 形状兼容；`extra_body` 校验与合并。
 - `protocols.rs`：Responses 与 Messages 的完整往返、请求字段、`call_id`/`tool_use_id` 关联、`reasoning`/`thinking` 原样回放、失败结果表达、异常 `status`/`stop_reason` 拒绝、整批校验。
-- `deepseek.rs`：新增混合响应保留过程文本、`openai_compatible` 预设不带 DeepSeek 扩展字段。
+- `chat.rs`：新增混合响应保留过程文本、`with_extra_body` 由调用方补充额外字段（未传则请求体无厂商字段）。
 - `agent.rs`、`session.rs`：混合响应的历史与校验、存档版本 4 与旧版迁移。
 
 `cargo check --workspace --all-targets`、`cargo test --workspace`、`cargo fmt --all --check`、`cargo clippy --workspace --all-targets` 和 `cargo run --example offline` 通过。

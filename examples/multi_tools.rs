@@ -1,10 +1,10 @@
 //! 显式执行真实多工具验收：cargo run --example multi_tools
 
-use rust_mini_agent::{agent::Agent, llm::DeepSeekLlm, message::HistoryEntry};
+use rust_mini_agent::{agent::Agent, config, message::HistoryEntry};
 
 fn run() -> Result<(), String> {
-    rust_mini_agent::config::load_env()?;
-    let mut agent = Agent::new(DeepSeekLlm::from_env()?, 3);
+    config::load_env()?;
+    let mut agent = Agent::new(config::ModelConfig::from_env()?.build()?, 3);
     let answer = agent.run("请分别计算 12 + 8 和 30 - 7。这两个计算互不依赖，请在同一条回复里同时提出两个工具调用，收到两个结果后汇总回答。".into())?;
     println!("本次历史：{:#?}", agent.history());
     println!("最终回答：{answer}");

@@ -7,12 +7,12 @@ use std::{
 
 use rust_mini_agent::{
     agent::Agent,
-    llm::{ChatLlm, DeepSeekLlm, LanguageModel},
+    llm::{ChatLlm, LanguageModel},
     message::{HistoryEntry, Message, Role},
 };
 use serde_json::{Value, json};
 
-// 本地服务替代 DeepSeek，不需要密钥，不访问公网。
+// 本地服务替代真实接口，不需要密钥，不访问公网。
 fn server(
     replies: Vec<(u16, String)>,
     delay: Duration,
@@ -78,11 +78,11 @@ fn server(
     (endpoint, handle)
 }
 
-fn client(endpoint: &str) -> DeepSeekLlm {
-    DeepSeekLlm::with_endpoint(
+fn client(endpoint: &str) -> ChatLlm {
+    ChatLlm::with_endpoint(
+        endpoint,
         "test-only-key".into(),
         "test-model".into(),
-        endpoint,
         Duration::from_secs(2),
     )
     .unwrap()
@@ -130,7 +130,6 @@ fn real_http_adapter_round_trips_tool_request_and_result() {
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[0]["model"], "test-model");
     assert_eq!(requests[0]["stream"], false);
-    assert_eq!(requests[0]["thinking"]["type"], "disabled");
     assert_eq!(requests[0]["messages"].as_array().unwrap().len(), 2);
     assert_eq!(requests[0]["messages"][0]["role"], "system");
     assert!(
@@ -426,7 +425,7 @@ fn http_error_does_not_expose_server_body_or_key() {
     );
     assert_eq!(
         client(&endpoint).chat(&history()).unwrap_err(),
-        "DeepSeek HTTP 错误：401"
+        "HTTP 错误：401"
     );
     server.join().unwrap();
 }
@@ -437,14 +436,14 @@ fn request_timeout_is_reported() {
         vec![(200, reply(json!("迟到的回复"), json!([]), "stop"))],
         Duration::from_millis(200),
     );
-    let mut model = DeepSeekLlm::with_endpoint(
+    let mut model = ChatLlm::with_endpoint(
+        &endpoint,
         "test-only-key".into(),
         "test-model".into(),
-        &endpoint,
         Duration::from_millis(50),
     )
     .unwrap();
-    assert_eq!(model.chat(&history()).unwrap_err(), "DeepSeek 请求超时");
+    assert_eq!(model.chat(&history()).unwrap_err(), "请求超时");
     server.join().unwrap();
 }
 
@@ -460,17 +459,26 @@ fn empty_history_is_rejected_before_network_access() {
 
 #[test]
 fn invalid_configuration_is_rejected() {
-    assert!(DeepSeekLlm::new("".into(), "model".into()).is_err());
-    assert!(DeepSeekLlm::new("key".into(), " ".into()).is_err());
-    assert!(DeepSeekLlm::new("key\ninvalid".into(), "model".into()).is_err());
+    let timeout = Duration::from_secs(1);
+    let valid_endpoint = "https://api.example.com/v1/chat/completions";
+    assert!(ChatLlm::with_endpoint(valid_endpoint, "".into(), "model".into(), timeout).is_err());
+    assert!(ChatLlm::with_endpoint(valid_endpoint, "key".into(), " ".into(), timeout).is_err());
     assert!(
-        DeepSeekLlm::with_endpoint(
-            "key".into(),
+        ChatLlm::with_endpoint(
+            valid_endpoint,
+            "key\ninvalid".into(),
             "model".into(),
-            "http://example.com",
-            Duration::from_secs(1)
+            timeout
         )
         .is_err()
+    );
+    assert!(
+        ChatLlm::with_endpoint("http://example.com", "key".into(), "model".into(), timeout)
+            .is_err()
+    );
+    assert!(
+        ChatLlm::with_endpoint(valid_endpoint, "key".into(), "model".into(), Duration::ZERO)
+            .is_err()
     );
 }
 
@@ -646,15 +654,37 @@ fn mixed_content_and_tool_calls_keep_process_text_in_replayed_history() {
 }
 
 #[test]
-fn openai_compatible_preset_omits_deepseek_specific_fields() {
+fn extra_body_fields_come_from_the_caller() {
     let (endpoint, server) = server(
-        vec![(200, reply(json!("你好"), json!([]), "stop"))],
+        vec![
+            (200, reply(json!("你好"), json!([]), "stop")),
+            (200, reply(json!("你好"), json!([]), "stop")),
+        ],
         Duration::ZERO,
     );
-    let model =
-        ChatLlm::openai_compatible(&endpoint, "test-only-key".into(), "test-model".into()).unwrap();
+    let model = ChatLlm::with_endpoint(
+        &endpoint,
+        "test-only-key".into(),
+        "test-model".into(),
+        Duration::from_secs(2),
+    )
+    .unwrap();
     let mut agent = Agent::new(model, 1);
+    assert_eq!(agent.run("你好".into()), Ok("你好".into()));
+    // 未传 extra_body 时，请求体里没有任何服务商特有字段。
+    let default_model = ChatLlm::with_endpoint(
+        &endpoint,
+        "test-only-key".into(),
+        "test-model".into(),
+        Duration::from_secs(2),
+    )
+    .unwrap()
+    .with_extra_body(Some(json!({"thinking":{"type":"disabled"}})))
+    .unwrap();
+    let mut agent = Agent::new(default_model, 1);
     assert_eq!(agent.run("你好".into()), Ok("你好".into()));
     let requests = server.join().unwrap();
     assert!(requests[0].get("thinking").is_none());
+    assert_eq!(requests[1]["thinking"]["type"], "disabled");
+    assert_eq!(requests[1]["model"], "test-model");
 }

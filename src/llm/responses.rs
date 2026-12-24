@@ -1,10 +1,11 @@
-//! OpenAI Responses API 适配器（`/v1/responses`）。
+//! Responses 协议适配器（`/v1/responses`）。
 //!
 //! 线协议特点：条目化 `input[]` / `output[]`，工具调用是 `function_call` 条目，
 //! 结果用 `function_call_output` 条目并通过 `call_id` 关联，无状态模式下需把
 //! 上一轮的全部 `output` 原样回传到下一轮 `input`。
+//! 端点、密钥、模型名和额外字段均由上层传入。
 
-use std::{env, time::Duration};
+use std::time::Duration;
 
 use reqwest::{blocking::Client, header::HeaderValue};
 use serde_json::{Value, json};
@@ -15,33 +16,24 @@ use crate::{
     tools::{self, ToolMeta},
 };
 
-use super::{LanguageModel, http_client, parse_endpoint, validate_key_header};
-
-const DEFAULT_ENDPOINT: &str = "https://api.openai.com/v1/responses";
-const PROVIDER_NAME: &str = "Responses";
+use super::{
+    LanguageModel, http_client, merge_extra_body, normalize_extra_body, parse_endpoint,
+    validate_key_header,
+};
 
 pub struct ResponsesLlm {
     client: Client,
     endpoint: reqwest::Url,
     api_key: String,
     model: String,
+    extra_body: Option<Value>,
 }
 
 impl ResponsesLlm {
-    pub fn from_env() -> Result<Self, String> {
-        let key = env::var("OPENAI_API_KEY").map_err(|_| "缺少环境变量 OPENAI_API_KEY")?;
-        let model = env::var("OPENAI_MODEL").map_err(|_| "缺少环境变量 OPENAI_MODEL")?;
-        Self::new(key, model)
-    }
-
-    pub fn new(api_key: String, model: String) -> Result<Self, String> {
-        Self::with_endpoint(api_key, model, DEFAULT_ENDPOINT, Duration::from_secs(60))
-    }
-
     pub fn with_endpoint(
+        endpoint: &str,
         api_key: String,
         model: String,
-        endpoint: &str,
         timeout: Duration,
     ) -> Result<Self, String> {
         if api_key.trim().is_empty() || model.trim().is_empty() {
@@ -54,7 +46,13 @@ impl ResponsesLlm {
             endpoint,
             api_key,
             model,
+            extra_body: None,
         })
+    }
+
+    pub fn with_extra_body(mut self, extra: Option<Value>) -> Result<Self, String> {
+        self.extra_body = normalize_extra_body(extra)?;
+        Ok(self)
     }
 }
 
@@ -128,15 +126,17 @@ fn input_items(history: &[HistoryEntry]) -> Vec<Value> {
 }
 
 impl ResponsesLlm {
-    fn request_body(&self, history: &[HistoryEntry]) -> Value {
-        json!({
+    fn request_body(&self, history: &[HistoryEntry]) -> Result<Value, String> {
+        let mut body = json!({
             "model": self.model,
             "instructions": system_prompt(&self.model),
             "input": input_items(history),
             "tools": tool_definitions(&tools::metadata()),
             "store": false,
             "stream": false,
-        })
+        });
+        merge_extra_body(&mut body, &self.extra_body)?;
+        Ok(body)
     }
 }
 
@@ -145,7 +145,7 @@ impl LanguageModel for ResponsesLlm {
         if history.is_empty() {
             return Err("对话历史不能为空".into());
         }
-        let body = self.request_body(history);
+        let body = self.request_body(history)?;
         let response = self
             .client
             .post(self.endpoint.clone())
@@ -158,23 +158,20 @@ impl LanguageModel for ResponsesLlm {
             .send()
             .map_err(|error| {
                 if error.is_timeout() {
-                    format!("{PROVIDER_NAME} 请求超时")
+                    "请求超时".to_string()
                 } else {
-                    format!("{PROVIDER_NAME} 网络请求失败")
+                    "网络请求失败".to_string()
                 }
             })?;
         if !response.status().is_success() {
             // 服务端错误正文可能回显输入；这里只报告状态码。
-            return Err(format!(
-                "{PROVIDER_NAME} HTTP 错误：{}",
-                response.status().as_u16()
-            ));
+            return Err(format!("HTTP 错误：{}", response.status().as_u16()));
         }
         let response: Value = response.json().map_err(|error| {
             if error.is_timeout() {
-                format!("{PROVIDER_NAME} 请求超时")
+                "请求超时"
             } else {
-                format!("{PROVIDER_NAME} 响应不是有效的协议 JSON")
+                "响应不是有效的协议 JSON"
             }
         })?;
         parse_reply(response)
@@ -184,14 +181,14 @@ impl LanguageModel for ResponsesLlm {
 fn parse_reply(response: Value) -> Result<AssistantTurn, String> {
     match response.get("status").and_then(Value::as_str) {
         Some("completed") => {}
-        Some("incomplete") => return Err("Responses 响应未完整结束，可能达到输出上限".into()),
-        Some("failed") => return Err("Responses 响应失败".into()),
-        _ => return Err("Responses 响应状态异常".into()),
+        Some("incomplete") => return Err("响应未完整结束，可能达到输出上限".into()),
+        Some("failed") => return Err("响应失败".into()),
+        _ => return Err("响应状态异常".into()),
     }
     let output = response
         .get("output")
         .and_then(Value::as_array)
-        .ok_or("Responses 响应缺少 output 数组")?;
+        .ok_or("响应缺少 output 数组")?;
     let mut texts = Vec::new();
     let mut calls = Vec::new();
     for item in output {
@@ -212,15 +209,15 @@ fn parse_reply(response: Value) -> Result<AssistantTurn, String> {
                 let call_id = item
                     .get("call_id")
                     .and_then(Value::as_str)
-                    .ok_or("Responses 工具调用缺少 call_id")?;
+                    .ok_or("工具调用缺少 call_id")?;
                 let name = item
                     .get("name")
                     .and_then(Value::as_str)
-                    .ok_or("Responses 工具调用缺少 name")?;
+                    .ok_or("工具调用缺少 name")?;
                 let arguments = item
                     .get("arguments")
                     .and_then(Value::as_str)
-                    .ok_or("Responses 工具调用缺 arguments")?;
+                    .ok_or("工具调用缺少 arguments")?;
                 let args = tools::parse_arguments(name, arguments)?;
                 calls.push(ToolCall {
                     id: call_id.to_string(),

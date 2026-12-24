@@ -1,11 +1,12 @@
-//! Anthropic Messages API 适配器（`/v1/messages`）。
+//! Messages 协议适配器（`/v1/messages`）。
 //!
 //! 线协议特点：系统提示是顶层 `system` 字段，`max_tokens` 必填；工具参数是
 //! `input_schema`，模型返回 `content[]` 里的 `tool_use` 块（`input` 已是对象）；
 //! 工具结果用 `tool_result` 块放进一条 `role: "user"` 消息，并通过
 //! `tool_use_id` 关联；多个结果必须合并到同一条 user 消息且排在最前面。
+//! 端点、密钥、模型名和额外字段均由上层传入。
 
-use std::{env, time::Duration};
+use std::time::Duration;
 
 use reqwest::blocking::Client;
 use serde_json::{Value, json};
@@ -16,12 +17,14 @@ use crate::{
     tools::{self, ToolMeta},
 };
 
-use super::{LanguageModel, http_client, parse_endpoint, validate_key_header};
+use super::{
+    LanguageModel, http_client, merge_extra_body, normalize_extra_body, parse_endpoint,
+    validate_key_header,
+};
 
-const DEFAULT_ENDPOINT: &str = "https://api.anthropic.com/v1/messages";
-const ANTHROPIC_VERSION: &str = "2023-06-01";
+/// 该协议要求请求头携带版本号；默认值可在构造后用 `with_api_version` 覆盖。
+const DEFAULT_API_VERSION: &str = "2023-06-01";
 const DEFAULT_MAX_TOKENS: u32 = 4096;
-const PROVIDER_NAME: &str = "Messages";
 
 pub struct MessagesLlm {
     client: Client,
@@ -29,23 +32,15 @@ pub struct MessagesLlm {
     api_key: String,
     model: String,
     max_tokens: u32,
+    api_version: String,
+    extra_body: Option<Value>,
 }
 
 impl MessagesLlm {
-    pub fn from_env() -> Result<Self, String> {
-        let key = env::var("ANTHROPIC_API_KEY").map_err(|_| "缺少环境变量 ANTHROPIC_API_KEY")?;
-        let model = env::var("ANTHROPIC_MODEL").map_err(|_| "缺少环境变量 ANTHROPIC_MODEL")?;
-        Self::new(key, model)
-    }
-
-    pub fn new(api_key: String, model: String) -> Result<Self, String> {
-        Self::with_endpoint(api_key, model, DEFAULT_ENDPOINT, Duration::from_secs(60))
-    }
-
     pub fn with_endpoint(
+        endpoint: &str,
         api_key: String,
         model: String,
-        endpoint: &str,
         timeout: Duration,
     ) -> Result<Self, String> {
         if api_key.trim().is_empty() || model.trim().is_empty() {
@@ -59,6 +54,8 @@ impl MessagesLlm {
             api_key,
             model,
             max_tokens: DEFAULT_MAX_TOKENS,
+            api_version: DEFAULT_API_VERSION.to_string(),
+            extra_body: None,
         })
     }
 
@@ -67,6 +64,16 @@ impl MessagesLlm {
             return Err("max_tokens 必须大于 0".into());
         }
         self.max_tokens = max_tokens;
+        Ok(self)
+    }
+
+    pub fn with_api_version(mut self, version: impl Into<String>) -> Self {
+        self.api_version = version.into();
+        self
+    }
+
+    pub fn with_extra_body(mut self, extra: Option<Value>) -> Result<Self, String> {
+        self.extra_body = normalize_extra_body(extra)?;
         Ok(self)
     }
 }
@@ -161,8 +168,8 @@ fn message_blocks(history: &[HistoryEntry]) -> Vec<Value> {
 }
 
 impl MessagesLlm {
-    fn request_body(&self, history: &[HistoryEntry]) -> Value {
-        json!({
+    fn request_body(&self, history: &[HistoryEntry]) -> Result<Value, String> {
+        let mut body = json!({
             "model": self.model,
             "max_tokens": self.max_tokens,
             "system": system_prompt(&self.model),
@@ -170,7 +177,9 @@ impl MessagesLlm {
             "tool_choice": {"type": "auto"},
             "messages": message_blocks(history),
             "stream": false,
-        })
+        });
+        merge_extra_body(&mut body, &self.extra_body)?;
+        Ok(body)
     }
 }
 
@@ -179,33 +188,30 @@ impl LanguageModel for MessagesLlm {
         if history.is_empty() {
             return Err("对话历史不能为空".into());
         }
-        let body = self.request_body(history);
+        let body = self.request_body(history)?;
         let response = self
             .client
             .post(self.endpoint.clone())
             .header("x-api-key", &self.api_key)
-            .header("anthropic-version", ANTHROPIC_VERSION)
+            .header("anthropic-version", &self.api_version)
             .json(&body)
             .send()
             .map_err(|error| {
                 if error.is_timeout() {
-                    format!("{PROVIDER_NAME} 请求超时")
+                    "请求超时".to_string()
                 } else {
-                    format!("{PROVIDER_NAME} 网络请求失败")
+                    "网络请求失败".to_string()
                 }
             })?;
         if !response.status().is_success() {
             // 服务端错误正文可能回显输入；这里只报告状态码。
-            return Err(format!(
-                "{PROVIDER_NAME} HTTP 错误：{}",
-                response.status().as_u16()
-            ));
+            return Err(format!("HTTP 错误：{}", response.status().as_u16()));
         }
         let response: Value = response.json().map_err(|error| {
             if error.is_timeout() {
-                format!("{PROVIDER_NAME} 请求超时")
+                "请求超时"
             } else {
-                format!("{PROVIDER_NAME} 响应不是有效的协议 JSON")
+                "响应不是有效的协议 JSON"
             }
         })?;
         parse_reply(response)
@@ -216,11 +222,11 @@ fn parse_reply(response: Value) -> Result<AssistantTurn, String> {
     let stop_reason = response
         .get("stop_reason")
         .and_then(Value::as_str)
-        .ok_or("Messages 响应缺少 stop_reason")?;
+        .ok_or("响应缺少 stop_reason")?;
     let content = response
         .get("content")
         .and_then(Value::as_array)
-        .ok_or("Messages 响应缺少 content 数组")?;
+        .ok_or("响应缺少 content 数组")?;
     let mut texts = Vec::new();
     let mut calls = Vec::new();
     for block in content {
@@ -236,12 +242,12 @@ fn parse_reply(response: Value) -> Result<AssistantTurn, String> {
                 let id = block
                     .get("id")
                     .and_then(Value::as_str)
-                    .ok_or("Messages 工具调用缺少 id")?;
+                    .ok_or("工具调用缺少 id")?;
                 let name = block
                     .get("name")
                     .and_then(Value::as_str)
-                    .ok_or("Messages 工具调用缺少 name")?;
-                let input = block.get("input").ok_or("Messages 工具调用缺少 input")?;
+                    .ok_or("工具调用缺少 name")?;
+                let input = block.get("input").ok_or("工具调用缺少 input")?;
                 let args = tools::parse_arguments(name, &input.to_string())?;
                 calls.push(ToolCall {
                     id: id.to_string(),
@@ -260,7 +266,7 @@ fn parse_reply(response: Value) -> Result<AssistantTurn, String> {
     match stop_reason {
         "tool_use" => {
             if calls.is_empty() {
-                return Err("Messages 响应以 tool_use 结束但缺少工具调用".into());
+                return Err("响应以 tool_use 结束但缺少工具调用".into());
             }
             tools::validate_calls(&calls)?;
             Ok(AssistantTurn {
@@ -272,7 +278,7 @@ fn parse_reply(response: Value) -> Result<AssistantTurn, String> {
         "end_turn" | "stop_sequence" => text
             .map(AssistantTurn::text)
             .ok_or_else(|| "模型回复缺少非空文本".into()),
-        "max_tokens" => Err("Messages 响应达到 max_tokens 上限，回答不完整".into()),
-        other => Err(format!("Messages 响应未正常结束：{other}")),
+        "max_tokens" => Err("响应达到 max_tokens 上限，回答不完整".into()),
+        other => Err(format!("响应未正常结束：{other}")),
     }
 }

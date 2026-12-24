@@ -1,18 +1,20 @@
 //! 模型调用入口：协议中立的 trait、统一选择入口与各协议适配器。
 //!
-//! 每个协议适配器只负责两件事：把中立的 `HistoryEntry` 转成线协议请求，
-//! 再把线协议响应解析成中立的 `AssistantTurn`。Agent 循环不感知任何协议字段。
+//! 适配器只负责把中立的 `HistoryEntry` 转成线协议请求、把响应解析回
+//! `AssistantTurn`。端点、密钥、模型名和额外请求字段全部由上层传入，
+//! 这里不包含任何具体服务商的默认配置。
 
 pub mod chat;
 pub mod messages;
 pub mod responses;
 
-pub use chat::{ChatLlm, DeepSeekLlm};
+pub use chat::ChatLlm;
 pub use messages::MessagesLlm;
 pub use responses::ResponsesLlm;
 
 use crate::message::{AssistantTurn, HistoryEntry};
 use reqwest::{blocking::Client, redirect::Policy};
+use serde_json::Value;
 use std::time::Duration;
 
 pub trait LanguageModel {
@@ -53,46 +55,123 @@ impl LanguageModel for FakeLlm {
     }
 }
 
-/// 统一入口：调用方选择协议，由 `build` 构造对应的适配器。
+/// 统一入口：上层选定协议并传入全部连接配置，由 `build` 构造适配器。
 ///
-/// 新增协议时只需增加变体和 `llm/<proto>.rs` 模块，Agent 与 CLI 均不用改动。
+/// `extra_body` 会合并到请求体顶层，用于协议之外的可选字段；
+/// 适配器本身不内置任何服务商的默认端点或扩展字段。
 pub enum Provider {
     Chat {
         endpoint: String,
         api_key: String,
         model: String,
+        extra_body: Option<Value>,
     },
     Responses {
+        endpoint: String,
         api_key: String,
         model: String,
+        extra_body: Option<Value>,
     },
     Messages {
+        endpoint: String,
         api_key: String,
         model: String,
+        extra_body: Option<Value>,
     },
 }
 
 impl Provider {
+    /// 未提供额外请求字段时构造 Chat 适配器。
+    pub fn chat(endpoint: &str, api_key: &str, model: &str) -> Self {
+        Provider::Chat {
+            endpoint: endpoint.into(),
+            api_key: api_key.into(),
+            model: model.into(),
+            extra_body: None,
+        }
+    }
+
+    pub fn responses(endpoint: &str, api_key: &str, model: &str) -> Self {
+        Provider::Responses {
+            endpoint: endpoint.into(),
+            api_key: api_key.into(),
+            model: model.into(),
+            extra_body: None,
+        }
+    }
+
+    pub fn messages(endpoint: &str, api_key: &str, model: &str) -> Self {
+        Provider::Messages {
+            endpoint: endpoint.into(),
+            api_key: api_key.into(),
+            model: model.into(),
+            extra_body: None,
+        }
+    }
+
+    pub fn with_extra_body(mut self, extra: Value) -> Self {
+        match &mut self {
+            Provider::Chat { extra_body, .. }
+            | Provider::Responses { extra_body, .. }
+            | Provider::Messages { extra_body, .. } => *extra_body = Some(extra),
+        }
+        self
+    }
+
     pub fn build(self) -> Result<Box<dyn LanguageModel>, String> {
+        let timeout = Duration::from_secs(60);
         match self {
             Provider::Chat {
                 endpoint,
                 api_key,
                 model,
-            } => Ok(Box::new(ChatLlm::with_endpoint(
+                extra_body,
+            } => Ok(Box::new(
+                ChatLlm::with_endpoint(&endpoint, api_key, model, timeout)?
+                    .with_extra_body(extra_body)?,
+            )),
+            Provider::Responses {
+                endpoint,
                 api_key,
                 model,
-                &endpoint,
-                Duration::from_secs(60),
-            )?)),
-            Provider::Responses { api_key, model } => {
-                Ok(Box::new(ResponsesLlm::new(api_key, model)?))
-            }
-            Provider::Messages { api_key, model } => {
-                Ok(Box::new(MessagesLlm::new(api_key, model)?))
-            }
+                extra_body,
+            } => Ok(Box::new(
+                ResponsesLlm::with_endpoint(&endpoint, api_key, model, timeout)?
+                    .with_extra_body(extra_body)?,
+            )),
+            Provider::Messages {
+                endpoint,
+                api_key,
+                model,
+                extra_body,
+            } => Ok(Box::new(
+                MessagesLlm::with_endpoint(&endpoint, api_key, model, timeout)?
+                    .with_extra_body(extra_body)?,
+            )),
         }
     }
+}
+
+/// 校验并规范化上层传入的额外请求字段。
+pub(crate) fn normalize_extra_body(extra: Option<Value>) -> Result<Option<Value>, String> {
+    match extra {
+        Some(value) if !value.is_object() => Err("额外请求字段必须是 JSON 对象".into()),
+        other => Ok(other),
+    }
+}
+
+/// 把额外请求字段合并到请求体顶层。
+pub(crate) fn merge_extra_body(body: &mut Value, extra: &Option<Value>) -> Result<(), String> {
+    let Some(extra) = extra else {
+        return Ok(());
+    };
+    let (Some(target), Some(source)) = (body.as_object_mut(), extra.as_object()) else {
+        return Err("额外请求字段必须是 JSON 对象".into());
+    };
+    for (key, value) in source {
+        target.insert(key.clone(), value.clone());
+    }
+    Ok(())
 }
 
 /// 各适配器共用的 HTTP 客户端：禁重定向、限制连接与总超时。

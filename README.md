@@ -2,7 +2,7 @@
 
 一个用 Rust 从零手写的最小 Agent 学习项目：直接调用模型 API，自行实现模型与工具之间的执行循环。通过逐步实现消息类型、工具调用、会话记忆和事件通知，学习 Agent 原理与 Rust 语法。
 
-当前已接入 DeepSeek 官方 API，支持终端多轮聊天、10 个工具、批量调用、工具执行显示，以及多会话创建、列表、切换与自动保存。文件工具可以在 `workspace/` 内读、写和修改文本。LLM 层按协议拆分，内置 Chat Completions、OpenAI Responses 与 Anthropic Messages 三个适配器，通过统一入口按需切换。包含逐步教程及独立测试 crate。
+支持终端多轮聊天、10 个工具、批量调用、工具执行显示，以及多会话创建、列表、切换与自动保存。文件工具可以在 `workspace/` 内读、写和修改文本。LLM 层按协议拆分，内置 Chat Completions、Responses 与 Messages 三个协议适配器；协议、端点、密钥、模型名及额外请求字段全部由上层配置传入，代码中不写死任何具体服务商。包含逐步教程及独立测试 crate。
 
 最终目标：输入一句话 → 模型提出工具调用 → Rust 执行工具 → 把结果交回模型 → 输出最终回答。
 
@@ -39,9 +39,9 @@ rust-mini-agent/
     ├── session.rs   # 带版本的本地 JSON 会话存档和完整性校验
     ├── session/store.rs # 独立会话 ID、名称、时间及存储接口
     ├── llm/mod.rs   # 模型接口、假模型与统一入口 Provider
-    ├── llm/chat.rs  # Chat Completions 适配器（DeepSeek 预设 / openai_compatible）
-    ├── llm/responses.rs # OpenAI Responses API 适配器
-    ├── llm/messages.rs  # Anthropic Messages API 适配器
+    ├── llm/chat.rs  # Chat Completions 协议适配器
+    ├── llm/responses.rs # Responses 协议适配器
+    ├── llm/messages.rs  # Messages 协议适配器
     ├── tools.rs     # 10 个工具的注册、JSON 参数检查与执行
     ├── tools/files.rs # 工作目录内的文件操作
     └── agent.rs     # 对话历史和模型—工具循环
@@ -55,13 +55,13 @@ tests/agent-tests/
 ├── src/lib.rs       # 测试 crate 入口
 └── tests/
     ├── agent.rs           # Agent 行为测试
-    ├── deepseek.rs        # 本地模拟服务验证 HTTP 协议
     ├── tools.rs           # 工具注册、算术、文件读写边界及恢复验证
     ├── session.rs         # 会话文件往返、恢复和损坏存档验证
     ├── events.rs          # 执行事件顺序和结果关联验证
     ├── cli.rs             # 多会话命令流程与上下文隔离验证
     ├── model_interface.rs # 替换模型及历史传递验证
     ├── provider.rs        # 统一入口、中立工具元数据与 AssistantTurn 验证
+    ├── chat.rs            # Chat 协议本地 HTTP 线协议验证
     └── protocols.rs       # Responses / Messages 本地 HTTP 线协议验证
 ```
 
@@ -139,7 +139,7 @@ cargo test --workspace
 
 只执行独立测试 crate：`cargo test -p rust-mini-agent-tests`。workspace 已设置默认成员，在根目录运行 `cargo test` 也会包含它。
 
-将 `.env.example` 复制为 `.env` 并填写密钥、模型名后，直接 `cargo run` 进入真实 DeepSeek 多轮聊天。主程序和真实模型示例启动时通过 `dotenvy` 从当前目录或父目录查找 `.env`，已有环境变量优先；没有文件时也可直接使用环境变量，格式错误会明确报告。
+将 `.env.example` 复制为 `.env` 并填写 `LLM_PROTOCOL`、`LLM_ENDPOINT`、`LLM_API_KEY`、`LLM_MODEL` 后，直接 `cargo run` 进入多轮聊天。主程序和真实模型示例启动时通过 `dotenvy` 从当前目录或父目录查找 `.env`，已有环境变量优先；没有文件时也可直接使用环境变量，格式错误会明确报告。
 
 启动时创建一个独立的“新会话”并显示 ID，不自动恢复旧会话。支持以下本地命令，均不会发送模型请求：
 
@@ -161,7 +161,7 @@ cargo test --workspace
 
 不需要密钥的旧演示通过 `cargo run --example offline` 运行。项目使用 `reqwest` 发送 HTTP、`serde` 和 `serde_json` 处理协议数据，Agent 循环由项目自己实现。
 
-助手行为在 `src/prompts.rs` 集中修改，重新编译后生效。DeepSeek 每次请求最前面加入一条系统消息，不写入用户历史，`/clear` 不会移除它。目前没有运行时提示词编辑命令或配置界面。
+助手行为在 `src/prompts.rs` 集中修改，重新编译后生效。适配器每次请求都会在最前面加入系统提示，不写入用户历史，`/clear` 不会移除它。目前没有运行时提示词编辑命令或配置界面。
 
 工具在 `src/tools.rs` 的 `TOOLS` 数组中注册，模型端说明、参数校验和执行分发均来自这份注册表。现在提供：
 
@@ -182,16 +182,16 @@ cargo test --workspace
 
 模型回复使用 `AssistantTurn { text, tool_calls, provider_state }`，文本与工具调用可共存，可携带一个或多个请求。Agent 在同一轮内按顺序执行整批，再把每个调用 ID 对应的结果交给模型；只有无工具调用且文本非空时才算最终回答。显式执行真实多工具验收：`cargo run --example multi_tools`。
 
-三层协议适配器位于 `src/llm/`，通过 `Provider` 选择：`Provider::Chat { endpoint, api_key, model }`、`Provider::Responses { api_key, model }` 或 `Provider::Messages { api_key, model }`，`build()` 返回 `Box<dyn LanguageModel>` 可直接交给 `Agent::new`。Responses / Messages 目前只通过本地模拟 HTTP 测试验证，未发送真实 API 请求。
+三个协议适配器位于 `src/llm/`，通过 `Provider::chat(endpoint, api_key, model)`、`Provider::responses(...)`、`Provider::messages(...)` 选择，`with_extra_body()` 可补充协议外字段，`build()` 返回 `Box<dyn LanguageModel>` 可直接交给 `Agent::new`。`config::ModelConfig::from_env()` 会把 `LLM_*` 环境变量转成对应适配器；适配器内不包含任何服务商默认配置。Responses / Messages 目前只通过本地模拟 HTTP 测试验证，未发送真实 API 请求。
 
-真实模型示例位于 `examples/deepseek.rs`，设置 `DEEPSEEK_API_KEY`、`DEEPSEEK_MODEL` 后运行：
+真实模型示例位于 `examples/chat.rs`，在 `.env` 或环境变量中配置好上面的四项后运行：
 
 ```sh
-cargo run --example deepseek -- "请调用加法工具计算 17 + 26"
+cargo run --example chat -- "请调用加法工具计算 17 + 26"
 ```
 
 示例会发送真实 API 请求。配置和阅读指引见 [5.2 教程](docs/fifth-step.md)。启动入口先加载 `.env`，模型仍通过环境变量读取配置，API Key 不写入源码。
 
-完整的真实链路验收入口为 `cargo run --example deepseek_acceptance`，会检查加法工具请求、调用 ID、实际结果和普通问候的直接回答。需要上述两个环境变量；2026-11-12 已通过一次真实服务验收，详情见第五步教程。
+完整的真实链路验收入口为 `cargo run --example chat_acceptance`，会检查加法工具请求、调用 ID、实际结果和普通问候的直接回答。需要上述四项环境变量；2026-11-12 已通过一次真实服务验收，详情见第五步教程。
 
 从 [第一个练习](docs/first-step.md) 开始。之后可以把你的实现发给我，或让我直接看文件，我们按「一个概念 → 一段代码 → 一个练习 → 一次校验」推进。

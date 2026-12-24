@@ -1,6 +1,6 @@
 # 第 7 步：集中管理系统提示词
 
-> 后续说明（第 14 步）：`src/llm/deepseek.rs` 已迁为 `src/llm/chat.rs`，模型字段仍保存在适配器内，系统提示仍由适配器在每次请求最前面加入。当前结构见 [第 14 步](fourteenth-step.md)。
+> 后续说明（第 14 步）：`src/llm/deepseek.rs` 已迁为 `src/llm/chat.rs`，模型名等连接配置改由上层传入，系统提示仍由适配器在每次请求最前面加入；验收入口已改名为 `cargo run --example chat_acceptance`。当前结构见 [第 14 步](fourteenth-step.md)。
 
 前置条件：完成 [第 6 步](sixth-step.md)。当前状态：已实现并验收。
 

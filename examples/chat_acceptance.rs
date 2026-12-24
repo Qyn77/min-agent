@@ -1,14 +1,14 @@
-//! 显式运行真实服务验收：cargo run --example deepseek_acceptance
-//! 需要 DEEPSEEK_API_KEY 和 DEEPSEEK_MODEL，默认测试不会运行此示例。
+//! 显式运行真实服务验收：cargo run --example chat_acceptance
+//! 需要 LLM_PROTOCOL、LLM_ENDPOINT、LLM_API_KEY 和 LLM_MODEL，默认测试不会运行此示例。
 
 use rust_mini_agent::{
     agent::Agent,
-    llm::DeepSeekLlm,
+    config,
     message::{HistoryEntry, Role},
 };
 
 fn check_tool_call() -> Result<(), String> {
-    let mut agent = Agent::new(DeepSeekLlm::from_env()?, 5);
+    let mut agent = Agent::new(config::ModelConfig::from_env()?.build()?, 5);
     let answer =
         agent.run("请务必调用一次 add 工具计算 173 + 268，收到工具结果后再回答。".into())?;
 
@@ -45,7 +45,7 @@ fn check_tool_call() -> Result<(), String> {
 
 fn check_direct_answer() -> Result<(), String> {
     // 使用新的 Agent，不混入上一项的历史。
-    let mut agent = Agent::new(DeepSeekLlm::from_env()?, 2);
+    let mut agent = Agent::new(config::ModelConfig::from_env()?.build()?, 2);
     let answer = agent.run("你好，请用一句中文打招呼，不需要计算，也不要调用工具。".into())?;
     match agent.history() {
         [HistoryEntry::Message(_), HistoryEntry::ModelReply(turn)]
@@ -59,7 +59,7 @@ fn check_direct_answer() -> Result<(), String> {
 }
 
 fn run() -> Result<(), String> {
-    rust_mini_agent::config::load_env()?;
+    config::load_env()?;
     check_tool_call()?;
     check_direct_answer()?;
     println!("真实服务的工具链路与直接回答验收通过；请同时核对最终回答是否表达了 441。");
