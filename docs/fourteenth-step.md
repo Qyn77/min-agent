@@ -111,7 +111,7 @@ pub trait LanguageModel {
 
 ## 14.5：三家协议差在哪
 
-同一个「用户问计算 2+3 → 模型先说一句 → 调 `add` → 回传 5」的往返：
+同一个「用户要求建目录 → 模型先说一句 → 调 `create_directory` → 回传结果」的往返（协议字段与工具名无关，下文以 `create_directory` 为例）：
 
 | 维度 | Chat Completions | Responses | Anthropic Messages |
 | --- | --- | --- | --- |

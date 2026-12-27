@@ -57,7 +57,7 @@ fn provider_builds_every_protocol_adapter_and_validates_configuration() {
 #[test]
 fn tool_metadata_is_protocol_neutral_and_chat_definitions_match() {
     let meta = tools::metadata();
-    assert_eq!(meta.len(), 10);
+    assert_eq!(meta.len(), 6);
     for tool in &meta {
         assert!(!tool.name.is_empty());
         assert!(!tool.description.is_empty());
@@ -78,8 +78,8 @@ fn tool_metadata_is_protocol_neutral_and_chat_definitions_match() {
 fn assistant_turn_carries_process_text_tool_calls_and_provider_state() {
     let turn = AssistantTurn::tool_calls(vec![ToolCall {
         id: "call_1".into(),
-        name: "add".into(),
-        args: serde_json::json!({"a":2,"b":3}),
+        name: "read_file".into(),
+        args: serde_json::json!({"path":"note.txt"}),
     }])
     .with_provider_state(serde_json::json!({"thinking_signature":"sig"}));
     assert_eq!(turn.final_text(), None);
@@ -105,6 +105,7 @@ fn assistant_turn_carries_process_text_tool_calls_and_provider_state() {
 fn legacy_turn_json_is_compatible_with_assistant_turn() {
     let text: AssistantTurn = serde_json::from_value(serde_json::json!({"Text":"旧回答"})).unwrap();
     assert_eq!(text.final_text(), Some("旧回答"));
+    // 版本 1～3 的旧算术参数仍可按 [a, b] 读取为对象。
     let calls: AssistantTurn = serde_json::from_value(serde_json::json!({
         "ToolCalls":[{"id":"c","name":"add","args":[2,3]}]
     }))

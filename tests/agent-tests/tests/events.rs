@@ -4,19 +4,45 @@ use rust_mini_agent::{
     llm::FakeLlm,
     message::{HistoryEntry, ModelReply, ToolCall},
     session,
+    tools::ToolExecutor,
 };
+use std::path::PathBuf;
+
+struct Workspace(PathBuf);
+impl Workspace {
+    fn new(tag: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "rust-mini-agent-events-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+    fn executor(&self) -> ToolExecutor {
+        ToolExecutor::new(&self.0)
+    }
+}
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 fn calls() -> Vec<ToolCall> {
     vec![
         ToolCall {
             id: "a".into(),
-            name: "add".into(),
-            args: serde_json::json!({"a":12,"b":8}),
+            name: "write_file".into(),
+            args: serde_json::json!({"path":"a.txt","content":"A"}),
         },
         ToolCall {
             id: "b".into(),
-            name: "subtract".into(),
-            args: serde_json::json!({"a":30,"b":7}),
+            name: "create_directory".into(),
+            args: serde_json::json!({"path":"sub"}),
         },
     ]
 }
@@ -33,57 +59,71 @@ fn record(event: AgentEvent<'_>, output: &mut Vec<String>) {
 
 #[test]
 fn batch_events_are_ordered_and_correspond_to_recorded_results() {
-    let mut agent = Agent::new(
+    let workspace = Workspace::new("ordered");
+    let mut agent = Agent::with_tools(
         FakeLlm::new(vec![
             ModelReply::ToolCalls(calls()),
-            ModelReply::Text("20 和 23".into()),
+            ModelReply::Text("两个都完成".into()),
         ]),
         2,
+        workspace.executor(),
     );
     let mut events = Vec::new();
-    let answer = agent.run_with_events("计算两个结果".into(), |event| {
-        record(event, &mut events)
-    });
-    assert_eq!(answer, Ok("20 和 23".into()));
+    let answer = agent.run_with_events("做两件事".into(), |event| record(event, &mut events));
+    assert_eq!(answer, Ok("两个都完成".into()));
+    assert_eq!(events.len(), 4);
+    assert!(events[0].starts_with(r#"start:a:write_file:"#));
+    assert!(events[0].contains("a.txt"));
     assert_eq!(
-        events,
-        [
-            r#"start:a:add:{"a":12,"b":8}"#,
-            "finish:a:Ok(20)",
-            r#"start:b:subtract:{"a":30,"b":7}"#,
-            "finish:b:Ok(23)"
-        ]
+        events[1],
+        r#"finish:a:Ok({"bytes_written":1,"path":"a.txt"})"#
     );
+    assert_eq!(events[2], r#"start:b:create_directory:{"path":"sub"}"#);
+    assert_eq!(events[3], r#"finish:b:Ok({"created":true,"path":"sub"})"#);
     assert_eq!(agent.history().len(), 5);
     session::validate_history(agent.history()).unwrap();
     assert!(
-        matches!(&agent.history()[2], HistoryEntry::ToolResult(result) if result.call_id == "a" && result.outcome == Ok(serde_json::json!(20)))
+        matches!(&agent.history()[2], HistoryEntry::ToolResult(result) if result.call_id == "a" && result.outcome == Ok(serde_json::json!({"path":"a.txt","bytes_written":1})))
     );
     assert!(
-        matches!(&agent.history()[3], HistoryEntry::ToolResult(result) if result.call_id == "b" && result.outcome == Ok(serde_json::json!(23)))
+        matches!(&agent.history()[3], HistoryEntry::ToolResult(result) if result.call_id == "b" && result.outcome == Ok(serde_json::json!({"path":"sub","created":true})))
     );
 }
 
 #[test]
 fn failure_event_is_emitted_and_remaining_tools_still_run() {
-    let mut batch = calls();
-    batch[0].args = serde_json::json!({"a":i64::MAX,"b":1});
-    let mut agent = Agent::new(
+    let workspace = Workspace::new("failure");
+    let mut agent = Agent::with_tools(
         FakeLlm::new(vec![
-            ModelReply::ToolCalls(batch),
+            ModelReply::ToolCalls(vec![
+                ToolCall {
+                    id: "a".into(),
+                    name: "write_file".into(),
+                    args: serde_json::json!({"path":"a.txt","content":"A"}),
+                },
+                ToolCall {
+                    id: "b".into(),
+                    name: "write_file".into(),
+                    args: serde_json::json!({"path":"a.txt","content":"again"}),
+                },
+            ]),
             ModelReply::Text("部分成功".into()),
         ]),
         2,
+        workspace.executor(),
     );
     let mut events = Vec::new();
     assert_eq!(
-        agent.run_with_events("计算".into(), |event| record(event, &mut events)),
+        agent.run_with_events("写两次".into(), |event| record(event, &mut events)),
         Ok("部分成功".into())
     );
     assert_eq!(events.len(), 4);
-    assert_eq!(events[1], "finish:a:Err(\"整数溢出\")");
-    assert_eq!(events[2], r#"start:b:subtract:{"a":30,"b":7}"#);
-    assert_eq!(events[3], "finish:b:Ok(23)");
+    assert!(events[1].starts_with("finish:a:Ok("));
+    assert!(events[2].starts_with(r#"start:b:write_file:"#));
+    assert_eq!(
+        events[3],
+        r#"finish:b:Err("目标已存在，write_file 只创建新文件")"#
+    );
     session::validate_history(agent.history()).unwrap();
 }
 
@@ -105,7 +145,7 @@ fn invalid_batch_emits_no_start_events() {
     let mut events = Vec::new();
     assert!(
         agent
-            .run_with_events("计算".into(), |event| record(event, &mut events))
+            .run_with_events("做两件事".into(), |event| record(event, &mut events))
             .is_err()
     );
     assert!(events.is_empty());
@@ -113,14 +153,19 @@ fn invalid_batch_emits_no_start_events() {
 
 #[test]
 fn completed_tools_emit_events_even_when_model_round_limit_is_reached() {
-    let mut agent = Agent::new(FakeLlm::new(vec![ModelReply::ToolCalls(calls())]), 1);
+    let workspace = Workspace::new("limit");
+    let mut agent = Agent::with_tools(
+        FakeLlm::new(vec![ModelReply::ToolCalls(calls())]),
+        1,
+        workspace.executor(),
+    );
     let mut events = Vec::new();
     assert_eq!(
-        agent.run_with_events("计算".into(), |event| record(event, &mut events)),
+        agent.run_with_events("做两件事".into(), |event| record(event, &mut events)),
         Err("达到最大模型调用轮数：1".into())
     );
     assert_eq!(events.len(), 4);
-    assert_eq!(events[3], "finish:b:Ok(23)");
+    assert!(events[3].starts_with("finish:b:Ok("));
     assert_eq!(agent.history().len(), 4);
 }
 
@@ -128,18 +173,24 @@ fn completed_tools_emit_events_even_when_model_round_limit_is_reached() {
 fn observing_events_does_not_change_answers_or_saved_history() {
     let model = || {
         FakeLlm::new(vec![
-            ModelReply::ToolCalls(calls()),
-            ModelReply::Text("20 和 23".into()),
+            ModelReply::ToolCalls(vec![ToolCall {
+                id: "a".into(),
+                name: "create_directory".into(),
+                args: serde_json::json!({"path":"observe"}),
+            }]),
+            ModelReply::Text("完成".into()),
         ])
     };
-    let mut silent = Agent::new(model(), 2);
-    let mut observed = Agent::new(model(), 2);
+    let silent_workspace = Workspace::new("observe-silent");
+    let observed_workspace = Workspace::new("observe-events");
+    let mut silent = Agent::with_tools(model(), 2, silent_workspace.executor());
+    let mut observed = Agent::with_tools(model(), 2, observed_workspace.executor());
     let mut events = Vec::new();
     assert_eq!(
-        silent.run("计算".into()),
-        observed.run_with_events("计算".into(), |event| record(event, &mut events))
+        silent.run("建目录".into()),
+        observed.run_with_events("建目录".into(), |event| record(event, &mut events))
     );
-    assert_eq!(events.len(), 4);
+    assert_eq!(events.len(), 2);
     assert_eq!(
         serde_json::to_value(silent.history()).unwrap(),
         serde_json::to_value(observed.history()).unwrap()

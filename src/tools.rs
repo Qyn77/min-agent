@@ -1,13 +1,17 @@
 //! 工具注册、参数验证与执行；工具参数和成功结果统一使用 JSON。
+//!
+//! 当前注册的是五个文件工具与一个受控 shell 工具。早期教程里的
+//! `add`/`subtract`/`multiply`/`divide`/`current_time` 演示工具已移除，
+//! 相关说明保留在对应步骤文档中。
 
 mod files;
+mod shell;
 use crate::message::{ToolCall, ToolResult};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 pub const DEFAULT_WORKSPACE: &str = "workspace";
@@ -21,7 +25,7 @@ impl Default for ToolExecutor {
     }
 }
 impl ToolExecutor {
-    /// 文件工具仅操作此目录；在首次文件操作时创建目录。
+    /// 文件工具与 shell 工具仅操作此目录；首次操作时创建目录。
     pub fn new(workspace: impl AsRef<Path>) -> Self {
         Self {
             workspace: workspace.as_ref().to_path_buf(),
@@ -68,46 +72,6 @@ struct ToolSpec {
 
 const TOOLS: &[ToolSpec] = &[
     ToolSpec {
-        name: "add",
-        description: "计算两个 i64 整数的和 a + b。",
-        parameters: binary_schema,
-        validate: validate::<BinaryArguments>,
-        run: |_, args| binary(args, add),
-    },
-    ToolSpec {
-        name: "subtract",
-        description: "计算两个 i64 整数的差 a - b，顺序不能交换。",
-        parameters: binary_schema,
-        validate: validate::<BinaryArguments>,
-        run: |_, args| binary(args, subtract),
-    },
-    ToolSpec {
-        name: "multiply",
-        description: "计算两个 i64 整数的积 a * b。",
-        parameters: binary_schema,
-        validate: validate::<BinaryArguments>,
-        run: |_, args| binary(args, multiply),
-    },
-    ToolSpec {
-        name: "divide",
-        description: "计算整数商 a / b，向零截断；除数不能为零。",
-        parameters: binary_schema,
-        validate: validate::<BinaryArguments>,
-        run: |_, args| binary(args, divide),
-    },
-    ToolSpec {
-        name: "current_time",
-        description: "查询当前 UTC Unix 时间戳，单位为秒。",
-        parameters: || schema(json!({}), &[]),
-        validate: validate::<EmptyArguments>,
-        run: |_, args| {
-            decode::<EmptyArguments>(args)?;
-            Ok(
-                json!({"unix_seconds":SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| "系统时间无效")?.as_secs(), "timezone":"UTC"}),
-            )
-        },
-    },
-    ToolSpec {
         name: "list_directory",
         description: "列出工作目录内指定目录的直接子项，最多 200 项；根目录传 path 为 .。",
         parameters: path_schema,
@@ -152,16 +116,25 @@ const TOOLS: &[ToolSpec] = &[
         validate: validate::<PathArguments>,
         run: files::create_directory,
     },
+    ToolSpec {
+        name: "shell",
+        description: "在工作目录内执行一条 shell 命令（非登录、非交互），返回退出码、标准输出和标准错误。命令默认 30 秒超时，输出各截断到 16 KiB；不跟随符号链接离开工作目录，也不通过 cd 或绝对路径直接访问外部目录。可用 shell 查看时间、列文件、运行脚本或组合命令。",
+        parameters: || {
+            schema(
+                json!({
+                    "command":{"type":"string","description":"要执行的 shell 命令，例如 date -u 或 ls -la"},
+                    "timeout_seconds":{"type":"integer","description":"可选：超时秒数，1～120，默认 30"}
+                }),
+                &["command"],
+            )
+        },
+        validate: validate::<ShellArguments>,
+        run: shell::shell,
+    },
 ];
 
 fn schema(properties: Value, required: &[&str]) -> Value {
     json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
-}
-fn binary_schema() -> Value {
-    schema(
-        json!({"a":{"type":"integer"},"b":{"type":"integer"}}),
-        &["a", "b"],
-    )
 }
 fn path_schema() -> Value {
     schema(json!({"path":{"type":"string"}}), &["path"])
@@ -217,15 +190,6 @@ pub fn execute_call(call: ToolCall) -> ToolResult {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct BinaryArguments {
-    a: i64,
-    b: i64,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EmptyArguments {}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct PathArguments {
     path: String,
 }
@@ -242,23 +206,10 @@ struct EditArguments {
     old_text: String,
     new_text: String,
 }
-
-fn binary(args: &Value, run: fn(i64, i64) -> Result<i64, String>) -> Result<Value, String> {
-    let args: BinaryArguments = decode(args)?;
-    run(args.a, args.b).map(Value::from)
-}
-pub fn add(a: i64, b: i64) -> Result<i64, String> {
-    a.checked_add(b).ok_or("整数溢出".into())
-}
-pub fn subtract(a: i64, b: i64) -> Result<i64, String> {
-    a.checked_sub(b).ok_or("整数溢出".into())
-}
-pub fn multiply(a: i64, b: i64) -> Result<i64, String> {
-    a.checked_mul(b).ok_or("整数溢出".into())
-}
-pub fn divide(a: i64, b: i64) -> Result<i64, String> {
-    if b == 0 {
-        return Err("除数不能为零".into());
-    }
-    a.checked_div(b).ok_or("整数溢出".into())
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShellArguments {
+    command: String,
+    #[serde(default)]
+    timeout_seconds: Option<u64>,
 }

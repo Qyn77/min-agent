@@ -24,7 +24,7 @@ fn run() -> Result<(), String> {
         ),
         ("read_file", json!({"path":path})),
         ("list_directory", json!({"path":folder})),
-        ("current_time", json!({})),
+        ("shell", json!({"command":"date -u"})),
     ] {
         println!("{name}: {}", tools.execute(name, &args)?);
     }

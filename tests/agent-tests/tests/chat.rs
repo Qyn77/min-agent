@@ -91,8 +91,21 @@ fn client(endpoint: &str) -> ChatLlm {
 fn history() -> Vec<HistoryEntry> {
     vec![HistoryEntry::Message(Message {
         role: Role::User,
-        content: "计算 17 + 26".into(),
+        content: "创建 notes 目录".into(),
     })]
+}
+
+fn temp_workspace(tag: &str) -> std::path::PathBuf {
+    let path = std::env::temp_dir().join(format!(
+        "rust-mini-agent-chat-{tag}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&path).unwrap();
+    path
 }
 
 fn reply(content: Value, calls: Value, finish: &str) -> String {
@@ -102,30 +115,35 @@ fn reply(content: Value, calls: Value, finish: &str) -> String {
     .to_string()
 }
 
-fn call(arguments: &str) -> Value {
+fn call(name: &str, arguments: &str) -> Value {
     json!({"id":"remote_call", "type":"function", "function":{
-        "name":"add", "arguments":arguments,
+        "name":name, "arguments":arguments,
     }})
 }
 
 #[test]
 fn real_http_adapter_round_trips_tool_request_and_result() {
+    let workspace = temp_workspace("roundtrip");
     let (endpoint, server) = server(
         vec![
             (
                 200,
                 reply(
                     Value::Null,
-                    json!([call(r#"{"a":17,"b":26}"#)]),
+                    json!([call("create_directory", r#"{"path":"notes"}"#)]),
                     "tool_calls",
                 ),
             ),
-            (200, reply(json!("结果是 43"), json!([]), "stop")),
+            (200, reply(json!("目录已创建"), json!([]), "stop")),
         ],
         Duration::ZERO,
     );
-    let mut agent = Agent::new(client(&endpoint), 3);
-    assert_eq!(agent.run("计算 17 + 26".into()), Ok("结果是 43".into()));
+    let mut agent = Agent::with_tools(
+        client(&endpoint),
+        3,
+        rust_mini_agent::tools::ToolExecutor::new(&workspace),
+    );
+    assert_eq!(agent.run("创建 notes 目录".into()), Ok("目录已创建".into()));
     let requests = server.join().unwrap();
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[0]["model"], "test-model");
@@ -140,14 +158,17 @@ fn real_http_adapter_round_trips_tool_request_and_result() {
     );
     assert_eq!(
         requests[0]["messages"][1],
-        json!({"role":"user","content":"计算 17 + 26"})
+        json!({"role":"user","content":"创建 notes 目录"})
     );
-    assert_eq!(requests[0]["tools"][0]["function"]["name"], "add");
-    assert_eq!(requests[0]["tools"].as_array().unwrap().len(), 10);
-    assert_eq!(requests[0]["tools"][1]["function"]["name"], "subtract");
     assert_eq!(
-        requests[0]["tools"][0]["function"]["parameters"]["required"],
-        json!(["a", "b"])
+        requests[0]["tools"][0]["function"]["name"],
+        "list_directory"
+    );
+    assert_eq!(requests[0]["tools"].as_array().unwrap().len(), 6);
+    assert_eq!(requests[0]["tools"][5]["function"]["name"], "shell");
+    assert_eq!(
+        requests[0]["tools"][2]["function"]["parameters"]["required"],
+        json!(["path", "content"])
     );
     let messages = requests[1]["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 4);
@@ -159,13 +180,15 @@ fn real_http_adapter_round_trips_tool_request_and_result() {
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(args, json!({"a":17,"b":26}));
+    assert_eq!(args, json!({"path":"notes"}));
     assert_eq!(messages[3]["role"], "tool");
     assert_eq!(messages[3]["tool_call_id"], "remote_call");
     assert_eq!(
         serde_json::from_str::<Value>(messages[3]["content"].as_str().unwrap()).unwrap(),
-        json!({"result":43})
+        json!({"result":{"path":"notes","created":true}})
     );
+    assert!(workspace.join("notes").is_dir());
+    let _ = std::fs::remove_dir_all(&workspace);
 }
 
 #[test]
@@ -181,26 +204,40 @@ fn adapter_returns_plain_text_without_executing_a_tool() {
 }
 
 #[test]
-fn subtraction_request_is_executed_and_result_sent_to_model() {
-    let mut subtract = call(r#"{"a":17,"b":26}"#);
-    subtract["function"]["name"] = json!("subtract");
+fn second_tool_request_is_executed_and_result_sent_to_model() {
+    let workspace = temp_workspace("second");
     let (endpoint, server) = server(
         vec![
-            (200, reply(Value::Null, json!([subtract]), "tool_calls")),
-            (200, reply(json!("结果是 -9"), json!([]), "stop")),
+            (
+                200,
+                reply(
+                    Value::Null,
+                    json!([call("write_file", r#"{"path":"a.txt","content":"hello"}"#)]),
+                    "tool_calls",
+                ),
+            ),
+            (200, reply(json!("写好了"), json!([]), "stop")),
         ],
         Duration::ZERO,
     );
-    let mut agent = Agent::new(client(&endpoint), 2);
-    assert_eq!(agent.run("计算 17 - 26".into()), Ok("结果是 -9".into()));
+    let mut agent = Agent::with_tools(
+        client(&endpoint),
+        2,
+        rust_mini_agent::tools::ToolExecutor::new(&workspace),
+    );
+    assert_eq!(agent.run("写文件".into()), Ok("写好了".into()));
     let requests = server.join().unwrap();
     let messages = &requests[1]["messages"];
-    assert_eq!(messages[2]["tool_calls"][0]["function"]["name"], "subtract");
+    assert_eq!(
+        messages[2]["tool_calls"][0]["function"]["name"],
+        "write_file"
+    );
     assert_eq!(messages[3]["tool_call_id"], "remote_call");
     assert_eq!(
         serde_json::from_str::<Value>(messages[3]["content"].as_str().unwrap()).unwrap(),
-        json!({"result":-9})
+        json!({"result":{"path":"a.txt","bytes_written":5}})
     );
+    let _ = std::fs::remove_dir_all(&workspace);
 }
 
 #[test]
@@ -253,50 +290,55 @@ fn plain_text_accepts_absent_or_null_tool_calls() {
 
 #[test]
 fn tool_failure_is_sent_back_with_the_same_call_id() {
+    let workspace = temp_workspace("failure-id");
     let (endpoint, server) = server(
         vec![
             (
                 200,
                 reply(
                     Value::Null,
-                    json!([call(r#"{"a":9223372036854775807,"b":1}"#)]),
+                    json!([call("read_file", r#"{"path":"missing.txt"}"#)]),
                     "tool_calls",
                 ),
             ),
-            (200, reply(json!("结果超出范围"), json!([]), "stop")),
+            (200, reply(json!("文件不存在"), json!([]), "stop")),
         ],
         Duration::ZERO,
     );
-    let mut agent = Agent::new(client(&endpoint), 2);
-    assert_eq!(
-        agent.run("计算最大整数加一".into()),
-        Ok("结果超出范围".into())
+    let mut agent = Agent::with_tools(
+        client(&endpoint),
+        2,
+        rust_mini_agent::tools::ToolExecutor::new(&workspace),
     );
+    assert_eq!(agent.run("读文件".into()), Ok("文件不存在".into()));
     let requests = server.join().unwrap();
     let result = &requests[1]["messages"][3];
     assert_eq!(result["tool_call_id"], "remote_call");
     assert_eq!(
         serde_json::from_str::<Value>(result["content"].as_str().unwrap()).unwrap(),
-        json!({"error":"整数溢出"})
+        json!({"error":"文件不存在或无法读取"})
     );
+    let _ = std::fs::remove_dir_all(&workspace);
 }
 
 #[test]
 fn invalid_parameters_are_errors_and_never_executed() {
     for args in [
         "not-json",
-        r#"{"a":1}"#,
-        r#"{"a":"1","b":2}"#,
-        r#"{"a":1.5,"b":2}"#,
-        r#"{"a":9223372036854775808,"b":2}"#,
-        r#"{"a":1,"b":2,"extra":3}"#,
+        r#"{"path":1}"#,
+        r#"{"path":"a","content":7}"#,
+        r#"{"path":"a","content":"x","extra":3}"#,
+        r#"{}"#,
     ] {
         let (endpoint, server) = server(
-            vec![(200, reply(Value::Null, json!([call(args)]), "tool_calls"))],
+            vec![(
+                200,
+                reply(Value::Null, json!([call("write_file", args)]), "tool_calls"),
+            )],
             Duration::ZERO,
         );
         let mut agent = Agent::new(client(&endpoint), 2);
-        assert!(agent.run("计算".into()).unwrap_err().contains("工具参数"));
+        assert!(agent.run("写文件".into()).unwrap_err().contains("工具参数"));
         assert_eq!(agent.history().len(), 1);
         server.join().unwrap();
     }
@@ -309,7 +351,10 @@ fn duplicate_call_ids_are_rejected_without_partial_execution() {
             200,
             reply(
                 Value::Null,
-                json!([call(r#"{"a":1,"b":2}"#), call(r#"{"a":3,"b":4}"#)]),
+                json!([
+                    call("create_directory", r#"{"path":"x"}"#),
+                    call("create_directory", r#"{"path":"y"}"#)
+                ]),
                 "tool_calls",
             ),
         )],
@@ -318,7 +363,7 @@ fn duplicate_call_ids_are_rejected_without_partial_execution() {
     let mut agent = Agent::new(client(&endpoint), 2);
     assert!(
         agent
-            .run("计算".into())
+            .run("建目录".into())
             .unwrap_err()
             .contains("ID 不能重复")
     );
@@ -328,22 +373,26 @@ fn duplicate_call_ids_are_rejected_without_partial_execution() {
 
 #[test]
 fn multiple_calls_round_trip_in_one_assistant_message_with_all_results() {
-    let first = call(r#"{"a":12,"b":8}"#);
-    let mut second = call(r#"{"a":30,"b":7}"#);
+    let workspace = temp_workspace("multi");
+    let first = call("create_directory", r#"{"path":"a"}"#);
+    let mut second = call("write_file", r#"{"path":"b.txt","content":"B"}"#);
     second["id"] = json!("second_id");
-    second["function"]["name"] = json!("subtract");
     let (endpoint, server) = server(
         vec![
             (
                 200,
                 reply(Value::Null, json!([first, second]), "tool_calls"),
             ),
-            (200, reply(json!("20 和 23"), json!([]), "stop")),
+            (200, reply(json!("都完成了"), json!([]), "stop")),
         ],
         Duration::ZERO,
     );
-    let mut agent = Agent::new(client(&endpoint), 2);
-    assert_eq!(agent.run("计算两个结果".into()), Ok("20 和 23".into()));
+    let mut agent = Agent::with_tools(
+        client(&endpoint),
+        2,
+        rust_mini_agent::tools::ToolExecutor::new(&workspace),
+    );
+    assert_eq!(agent.run("做两件事".into()), Ok("都完成了".into()));
     let requests = server.join().unwrap();
     assert_eq!(requests.len(), 2);
     let messages = requests[1]["messages"].as_array().unwrap();
@@ -351,8 +400,18 @@ fn multiple_calls_round_trip_in_one_assistant_message_with_all_results() {
     let calls = messages[2]["tool_calls"].as_array().unwrap();
     assert_eq!(calls.len(), 2);
     for (index, (id, name, expected, args)) in [
-        ("remote_call", "add", 20, json!({"a":12,"b":8})),
-        ("second_id", "subtract", 23, json!({"a":30,"b":7})),
+        (
+            "remote_call",
+            "create_directory",
+            json!({"path":"a","created":true}),
+            json!({"path":"a"}),
+        ),
+        (
+            "second_id",
+            "write_file",
+            json!({"path":"b.txt","bytes_written":1}),
+            json!({"path":"b.txt","content":"B"}),
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -372,24 +431,30 @@ fn multiple_calls_round_trip_in_one_assistant_message_with_all_results() {
             json!({"result":expected})
         );
     }
+    let _ = std::fs::remove_dir_all(&workspace);
 }
 
 #[test]
 fn invalid_second_call_prevents_partial_batch_execution() {
-    let mut invalid = call(r#"{"a":1}"#);
+    let workspace = temp_workspace("invalid-batch");
+    let mut invalid = call("write_file", r#"{"path":"b.txt"}"#);
     invalid["id"] = json!("invalid_id");
     let (endpoint, server) = server(
         vec![(
             200,
             reply(
                 Value::Null,
-                json!([call(r#"{"a":12,"b":8}"#), invalid]),
+                json!([call("create_directory", r#"{"path":"a"}"#), invalid]),
                 "tool_calls",
             ),
         )],
         Duration::ZERO,
     );
-    let mut agent = Agent::new(client(&endpoint), 2);
+    let mut agent = Agent::with_tools(
+        client(&endpoint),
+        2,
+        rust_mini_agent::tools::ToolExecutor::new(&workspace),
+    );
     assert!(
         agent
             .run("执行批次".into())
@@ -397,6 +462,8 @@ fn invalid_second_call_prevents_partial_batch_execution() {
             .contains("工具参数")
     );
     assert_eq!(agent.history().len(), 1);
+    assert!(!workspace.join("a").exists());
+    let _ = std::fs::remove_dir_all(&workspace);
     server.join().unwrap();
 }
 
@@ -489,14 +556,14 @@ fn valid_single_call_preserves_id_name_and_arguments() {
             200,
             reply(
                 Value::Null,
-                json!([call(r#"{"a":-2,"b":3}"#)]),
+                json!([call("read_file", r#"{"path":"note.txt"}"#)]),
                 "tool_calls",
             ),
         )],
         Duration::ZERO,
     );
     assert!(matches!(client(&endpoint).chat(&history()), Ok(turn)
-        if turn.tool_calls.len() == 1 && turn.tool_calls[0].id == "remote_call" && turn.tool_calls[0].name == "add" && turn.tool_calls[0].args == serde_json::json!({"a":-2,"b":3})));
+        if turn.tool_calls.len() == 1 && turn.tool_calls[0].id == "remote_call" && turn.tool_calls[0].name == "read_file" && turn.tool_calls[0].args == serde_json::json!({"path":"note.txt"})));
     server.join().unwrap();
 }
 
@@ -633,7 +700,7 @@ fn malformed_second_file_call_prevents_the_first_write() {
 fn mixed_content_and_tool_calls_keep_process_text_in_replayed_history() {
     let mixed = json!({"choices":[{"finish_reason":"tool_calls","message":{
         "role":"assistant", "content":"我先算一下",
-        "tool_calls":[call(r#"{"a":2,"b":3}"#)]
+        "tool_calls":[call("create_directory", r#"{"path":"x"}"#)]
     }}]})
     .to_string();
     let (endpoint, server) = server(
@@ -643,8 +710,13 @@ fn mixed_content_and_tool_calls_keep_process_text_in_replayed_history() {
         ],
         Duration::ZERO,
     );
-    let mut agent = Agent::new(client(&endpoint), 2);
-    assert_eq!(agent.run("计算 2 + 3".into()), Ok("结果是 5".into()));
+    let workspace = temp_workspace("mixed");
+    let mut agent = Agent::with_tools(
+        client(&endpoint),
+        2,
+        rust_mini_agent::tools::ToolExecutor::new(&workspace),
+    );
+    assert_eq!(agent.run("建个目录".into()), Ok("结果是 5".into()));
     let requests = server.join().unwrap();
     assert_eq!(requests[1]["messages"][2]["content"], "我先算一下");
     assert_eq!(

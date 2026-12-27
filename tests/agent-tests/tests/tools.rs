@@ -10,7 +10,6 @@ use std::{
     fs,
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -40,7 +39,7 @@ fn every_advertised_tool_has_working_schema_and_execution() {
     let dir = TestDir::new();
     let executor = dir.executor();
     let definitions = tools::definitions();
-    assert_eq!(definitions.as_array().unwrap().len(), 10);
+    assert_eq!(definitions.as_array().unwrap().len(), 6);
     let mut names = std::collections::HashSet::new();
     for tool in definitions.as_array().unwrap() {
         let spec = &tool["function"];
@@ -49,8 +48,6 @@ fn every_advertised_tool_has_working_schema_and_execution() {
         assert!(!spec["description"].as_str().unwrap().is_empty());
         assert_eq!(spec["parameters"]["additionalProperties"], false);
         let args = match name {
-            "add" | "subtract" | "multiply" | "divide" => json!({"a":8,"b":3}),
-            "current_time" => json!({}),
             "list_directory" => json!({"path":"."}),
             "create_directory" => json!({"path":"sub"}),
             "write_file" => json!({"path":"new.txt","content":"你好"}),
@@ -67,6 +64,7 @@ fn every_advertised_tool_has_working_schema_and_execution() {
                     json!({"path":"edit_file.txt","old_text":"before","new_text":"after"})
                 }
             }
+            "shell" => json!({"command":"echo ok"}),
             _ => panic!("新工具需补充验收：{name}"),
         };
         assert_eq!(
@@ -81,52 +79,114 @@ fn every_advertised_tool_has_working_schema_and_execution() {
 }
 
 #[test]
-fn arithmetic_preserves_order_limits_and_integer_division() {
-    for (name, a, b, result) in [
-        ("add", 8, 3, 11),
-        ("subtract", 3, 8, -5),
-        ("multiply", -3, 8, -24),
-        ("divide", -8, 3, -2),
+fn removed_demo_tools_are_no_longer_registered() {
+    for name in ["add", "subtract", "multiply", "divide", "current_time"] {
+        assert_eq!(tools::execute(name, &json!({})), Err("未知工具".into()));
+        assert!(tools::metadata().iter().all(|tool| tool.name != name));
+    }
+}
+
+#[test]
+fn shell_tool_returns_exit_code_stdout_stderr_and_working_directory() {
+    let dir = TestDir::new();
+    let executor = dir.executor();
+    let result = executor
+        .execute(
+            "shell",
+            &json!({"command":"printf 'hello'; printf 'oops' >&2; exit 0"}),
+        )
+        .unwrap();
+    assert_eq!(result["exit_code"], 0);
+    assert_eq!(result["timed_out"], false);
+    assert_eq!(result["stdout"], "hello");
+    assert_eq!(result["stderr"], "oops");
+    assert!(result["duration_ms"].is_number());
+
+    let pwd = executor
+        .execute("shell", &json!({"command":"pwd"}))
+        .unwrap();
+    let expected = fs::canonicalize(dir.0.join("workspace")).unwrap();
+    assert_eq!(
+        pwd["stdout"].as_str().unwrap().trim(),
+        expected.to_str().unwrap()
+    );
+
+    let failed = executor
+        .execute("shell", &json!({"command":"exit 3"}))
+        .unwrap();
+    assert_eq!(failed["exit_code"], 3);
+    assert_eq!(failed["timed_out"], false);
+}
+
+#[test]
+fn shell_tool_times_out_and_rejects_dangerous_or_out_of_workspace_commands() {
+    let dir = TestDir::new();
+    let executor = dir.executor();
+    let timed = executor
+        .execute("shell", &json!({"command":"sleep 5","timeout_seconds":1}))
+        .unwrap();
+    assert_eq!(timed["timed_out"], true);
+    assert!(timed["exit_code"].is_null());
+
+    for command in [
+        "sudo rm -rf x",
+        "cd .. && pwd",
+        "ls ../",
+        "echo hi > /etc/passwd",
+        "cat /etc/hosts",
+        "chmod 777 x",
+        "su root",
     ] {
-        assert_eq!(
-            tools::execute(name, &json!({"a":a,"b":b})),
-            Ok(json!(result))
+        assert!(
+            executor
+                .execute("shell", &json!({"command":command}))
+                .is_err(),
+            "{command}"
         );
     }
-    for (name, a, b) in [
-        ("add", i64::MAX, 1),
-        ("subtract", i64::MIN, 1),
-        ("multiply", i64::MAX, 2),
-        ("divide", i64::MIN, -1),
-    ] {
-        assert_eq!(
-            tools::execute(name, &json!({"a":a,"b":b})),
-            Err("整数溢出".into())
-        );
-    }
-    assert_eq!(
-        tools::execute("divide", &json!({"a":1,"b":0})),
-        Err("除数不能为零".into())
-    );
-    assert_eq!(
-        tools::execute("unknown", &json!({})),
-        Err("未知工具".into())
-    );
     for args in [
+        json!({"command":""}),
+        json!({"command":"echo ok","timeout_seconds":0}),
+        json!({"command":"echo ok","timeout_seconds":999}),
+        json!({"command":"echo ok","extra":1}),
+        json!({"command":7}),
         json!({}),
-        json!({"a":1}),
-        json!({"a":1,"b":"2"}),
-        json!({"a":1,"b":2,"extra":3}),
-        json!([]),
     ] {
-        assert!(tools::execute("add", &args).is_err());
+        assert!(executor.execute("shell", &args).is_err(), "{args}");
     }
+}
+
+#[test]
+fn shell_tool_truncates_large_output_without_hanging() {
+    let dir = TestDir::new();
+    let executor = dir.executor();
+    let result = executor
+        .execute(
+            "shell",
+            &json!({"command":"yes x | head -n 20000","timeout_seconds":10}),
+        )
+        .unwrap();
+    assert_eq!(result["exit_code"], 0);
+    assert_eq!(result["stdout"].as_str().unwrap().len(), 16 * 1024);
+}
+
+#[test]
+fn shell_tool_does_not_inherit_llm_secrets() {
+    let dir = TestDir::new();
+    let executor = dir.executor();
+    let result = executor
+        .execute("shell", &json!({"command":"env"}))
+        .unwrap();
+    let output = result["stdout"].as_str().unwrap();
+    assert!(!output.contains("LLM_API_KEY="));
+    assert!(!output.contains("DEEPSEEK_API_KEY="));
+    assert!(!output.contains("OPENAI_API_KEY="));
 }
 
 #[test]
 fn parameters_validate_each_tool_without_touching_files() {
     for (name, args) in [
-        ("current_time", r#"{"extra":1}"#),
+        ("shell", r#"{"command":7}"#),
         ("read_file", r#"{"path":7}"#),
         ("write_file", r#"{"path":"x"}"#),
         ("edit_file", r#"{"path":"x","old_text":1,"new_text":"y"}"#),
@@ -136,24 +196,9 @@ fn parameters_validate_each_tool_without_touching_files() {
         assert!(tools::parse_arguments(name, args).is_err());
     }
     assert_eq!(
-        tools::parse_arguments("subtract", r#"{"a":3,"b":-8}"#).unwrap(),
-        json!({"a":3,"b":-8})
+        tools::parse_arguments("list_directory", r#"{"path":"."}"#).unwrap(),
+        json!({"path":"."})
     );
-}
-
-#[test]
-fn time_tool_returns_a_real_utc_timestamp() {
-    let before = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    let result = tools::execute("current_time", &json!({})).unwrap();
-    let after = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    assert!((before..=after).contains(&result["unix_seconds"].as_u64().unwrap()));
-    assert_eq!(result["timezone"], "UTC");
 }
 
 #[test]
@@ -295,6 +340,11 @@ fn symlink_file_directory_root_and_temp_are_not_followed() {
             .execute("read_file", &json!({"path":"outside"}))
             .is_err()
     );
+    assert!(
+        ToolExecutor::new(dir.0.join("root-link"))
+            .execute("shell", &json!({"command":"pwd"}))
+            .is_err()
+    );
     symlink(dir.0.join("outside"), dir.0.join("workspace/.x.agent-tmp")).unwrap();
     assert!(
         executor
@@ -419,19 +469,23 @@ fn agent_file_workflow_and_session_restore_do_not_repeat_writes() {
             json!({"path":"note.txt","old_text":"Rust","new_text":"Agent"}),
         ),
         call("read2", "read_file", json!({"path":"note.txt"})),
+        call("shell", "shell", json!({"command":"cat note.txt"})),
         ModelReply::Text("文件已创建并修改".into()),
     ];
-    let mut agent = Agent::with_tools(FakeLlm::new(responses), 5, dir.executor());
+    let mut agent = Agent::with_tools(FakeLlm::new(responses), 6, dir.executor());
     agent.run("创建、读取并修改笔记".into()).unwrap();
     assert_eq!(
         fs::read_to_string(dir.0.join("workspace/note.txt")).unwrap(),
         "学习 Agent"
     );
     assert!(
-        matches!(&agent.history()[4],HistoryEntry::ToolResult(result) if result.outcome.as_ref().unwrap()["content"]=="学习 Rust")
+        matches!(&agent.history()[4], HistoryEntry::ToolResult(result) if result.outcome.as_ref().unwrap()["content"]=="学习 Rust")
     );
     assert!(
-        matches!(&agent.history()[8],HistoryEntry::ToolResult(result) if result.outcome.as_ref().unwrap()["content"]=="学习 Agent")
+        matches!(&agent.history()[8], HistoryEntry::ToolResult(result) if result.outcome.as_ref().unwrap()["content"]=="学习 Agent")
+    );
+    assert!(
+        matches!(&agent.history()[10], HistoryEntry::ToolResult(result) if result.outcome.as_ref().unwrap()["stdout"]=="学习 Agent")
     );
     let store = session::SessionStore::new(dir.0.join("sessions"));
     let saved = store.create("文件工具").unwrap();

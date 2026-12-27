@@ -2,7 +2,7 @@
 
 一个用 Rust 从零手写的最小 Agent 学习项目：直接调用模型 API，自行实现模型与工具之间的执行循环。通过逐步实现消息类型、工具调用、会话记忆和事件通知，学习 Agent 原理与 Rust 语法。
 
-支持终端多轮聊天、10 个工具、批量调用、工具执行显示，以及多会话创建、列表、切换与自动保存。文件工具可以在 `workspace/` 内读、写和修改文本。LLM 层按协议拆分，内置 Chat Completions、Responses 与 Messages 三个协议适配器；协议、端点、密钥、模型名及额外请求字段全部由上层配置传入，代码中不写死任何具体服务商。包含逐步教程及独立测试 crate。
+支持终端多轮聊天、6 个工具、批量调用、工具执行显示，以及多会话创建、列表、切换与自动保存。工具包括五个文件工具，以及一个在 `workspace/` 内执行非交互命令、带超时与输出上限的受控 `shell` 工具。LLM 层按协议拆分，内置 Chat Completions、Responses 与 Messages 三个协议适配器；协议、端点、密钥、模型名及额外请求字段全部由上层配置传入，代码中不写死任何具体服务商。包含逐步教程及独立测试 crate。
 
 最终目标：输入一句话 → 模型提出工具调用 → Rust 执行工具 → 把结果交回模型 → 输出最终回答。
 
@@ -42,8 +42,9 @@ rust-mini-agent/
     ├── llm/chat.rs  # Chat Completions 协议适配器
     ├── llm/responses.rs # Responses 协议适配器
     ├── llm/messages.rs  # Messages 协议适配器
-    ├── tools.rs     # 10 个工具的注册、JSON 参数检查与执行
+    ├── tools.rs     # 6 个工具的注册、JSON 参数检查与执行
     ├── tools/files.rs # 工作目录内的文件操作
+    ├── tools/shell.rs # 工作目录内的受控 shell 执行
     └── agent.rs     # 对话历史和模型—工具循环
 ```
 
@@ -55,7 +56,7 @@ tests/agent-tests/
 ├── src/lib.rs       # 测试 crate 入口
 └── tests/
     ├── agent.rs           # Agent 行为测试
-    ├── tools.rs           # 工具注册、算术、文件读写边界及恢复验证
+    ├── tools.rs           # 工具注册、shell 与文件读写边界及恢复验证
     ├── session.rs         # 会话文件往返、恢复和损坏存档验证
     ├── events.rs          # 执行事件顺序和结果关联验证
     ├── cli.rs             # 多会话命令流程与上下文隔离验证
@@ -85,6 +86,7 @@ tests/agent-tests/
 | 12 | `session/store.rs`、`main.rs` | 按 ID 保存多会话，再接列表、切换和自动保存 | 12.1～12.3 已完成，重启后可选择会话继续聊天 | 元信息、模块拆分、时间戳与路径校验 |
 | 13 | `tools.rs`、`tools/files.rs`、`message.rs` | JSON 参数和结果，增加乘除、时间与文件工具 | 读写修改闭环、工作目录限制、旧存档兼容 | serde_json::Value、泛型反序列化、路径与文件写入 |
 | 14 | `message.rs`、`tools.rs`、`llm/*.rs` | 协议中立 IR、工具元数据、统一入口与 Responses / Messages 适配器 | 三家协议都能通过本地 HTTP 测试往返，Agent 循环不变 | 结构体与 trait 对象、不透明状态的存取、协议适配 |
+| 15 | `tools.rs`、`tools/shell.rs`、`prompts.rs` | 移除演示用算术/时间工具，加入受控 shell 工具 | 模型能通过 shell 查看时间、列文件、运行脚本，越界命令被拒绝 | 进程、管道、超时与输出上限、环境隔离 |
 
 每一步先完成一个可运行的小闭环，再进入下一步。测试集中写在 `tests/agent-tests/tests/`，通过公开接口验证行为，方便阅读实现时专注业务流程。
 
@@ -104,6 +106,7 @@ tests/agent-tests/
 - [第 12 步：多会话管理](docs/twelfth-step.md)：12.1～12.3 已实现并验收，61 个离线测试通过；支持独立存档、终端创建、列表、切换、旧存档导入、自动保存及失败重试。
 - [第 13 步：通用工具与文件操作](docs/thirteenth-step.md)：已实现并验收，71 个离线测试通过；默认 10 个工具，文件操作限制在 `workspace/`，存档写入版本 3 并兼容旧版。
 - [第 14 步：多协议分层](docs/fourteenth-step.md)：已实现并通过离线验收，85 个测试全绿；`AssistantTurn` 支持文本与工具调用共存，`llm/` 按协议拆分出 Chat / Responses / Messages，`Provider` 统一入口可选协议，存档版本 4 兼容旧版。
+- [第 15 步：移除演示工具并加入 shell 工具](docs/fifteenth-step.md)：已实现并通过离线验收；工具从 10 个精简为 5 个文件工具 + 1 个 `shell` 工具，测试与示例全部迁移。
 
 每一步都按「阅读教程 → 手写代码 → 验收 → 同步文档 → 提交 commit」推进。每次提交包含本步实现及相关文档，方便开源读者沿提交历史复现学习过程。教程保留题目和验收要求，完成后补充结果与关键知识点；README 的进度与实际代码保持一致。
 
@@ -167,16 +170,17 @@ cargo test --workspace
 
 | 工具 | 功能 |
 | --- | --- |
-| `add` / `subtract` / `multiply` / `divide` | i64 整数四则运算；除法向零截断 |
-| `current_time` | 当前 UTC Unix 秒级时间戳 |
 | `list_directory` / `create_directory` | 列目录、创建目录 |
 | `read_file` | 读取 UTF-8 文本 |
 | `write_file` | 创建新文件，拒绝覆盖已有文件 |
 | `edit_file` | 将唯一匹配的旧文本替换为新文本 |
+| `shell` | 在 `workspace/` 内执行一条非交互命令，返回 `exit_code` / `stdout` / `stderr` / `timed_out` / `duration_ms`；默认 30 秒超时（可设 `timeout_seconds`，1～120），输出各截断到 16 KiB |
 
-文件工具默认在程序工作目录下的 `workspace/` 操作，路径参数相对此目录；首次文件操作会创建它。拒绝绝对路径、上级路径及符号链接；单个文件最多 64 KiB，目录列表最多 200 项。`workspace/` 已被 Git 忽略。库调用方可以通过 `Agent::with_tools(model, max_rounds, ToolExecutor::new(path))` 指定自己的目录；普通 `Agent::new` 使用默认目录。终端最多 10 次模型调用，适合多步文件任务。
+早期教程里的 `add` / `subtract` / `multiply` / `divide` / `current_time` 演示工具已在第 15 步移除，文中保留当时的写法与验收记录。
 
-无需密钥的文件演示：`cargo run --example file_tools`，会创建 `workspace/demo-<时间>/note.txt`，依次写入、读取、精确修改并再次读取，文件保留供查看。真实终端可输入“请创建 notes 目录，在 notes/hello.txt 写入你好 Rust，再读取，最后把 Rust 改成 Agent 并重新读取”。参数中不用重复写 `workspace/`。
+文件工具与 `shell` 默认在程序工作目录下的 `workspace/` 操作，路径参数相对此目录；首次操作会创建它。文件工具拒绝绝对路径、上级路径及符号链接；单个文件最多 64 KiB，目录列表最多 200 项。`shell` 在子进程的工作目录中执行、屏蔽系统 `SHELL` 改为可用的非交互 shell，不继承 `LLM_API_KEY` 等模型密钥，并拒绝 `sudo`、`su`、`chmod`、通过 `..` 或绝对路径访问工作目录外位置等写法。`workspace/` 已被 Git 忽略。库调用方可以通过 `Agent::with_tools(model, max_rounds, ToolExecutor::new(path))` 指定自己的目录；普通 `Agent::new` 使用默认目录。终端最多 10 次模型调用，适合多步文件任务。
+
+无需密钥的文件演示：`cargo run --example file_tools`，会创建 `workspace/demo-<时间>/note.txt`，依次写入、读取、精确修改并再次读取，并用 `shell` 执行 `date -u`；文件保留供查看。真实终端可输入“请创建 notes 目录，在 notes/hello.txt 写入你好 Rust，再读取，最后把 Rust 改成 Agent 并重新读取”，也可以输入“用 shell 看看现在时间、列一下工作目录”。参数中不用重复写 `workspace/`。
 
 工具参数使用 JSON 对象，成功结果使用 JSON 值，错误仍为字符串；新存档版本为 4，兼容版本 1～3 的旧历史形状与 `[a,b]` 算术参数并在读取时转换，原文件直到下一次保存才升级。旧版程序无法读取新存档，请使用当前版本继续会话。详细类型变化与文件操作边界见 [第 13 步](docs/thirteenth-step.md)，多协议分层见 [第 14 步](docs/fourteenth-step.md)。
 

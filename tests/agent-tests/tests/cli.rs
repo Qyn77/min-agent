@@ -310,20 +310,20 @@ fn tool_batch_results_are_auto_saved_as_a_complete_turn_at_eof() {
         ModelReply::ToolCalls(vec![
             ToolCall {
                 id: "ok".into(),
-                name: "add".into(),
-                args: serde_json::json!({"a":2,"b":3}),
+                name: "create_directory".into(),
+                args: serde_json::json!({"path":"demo"}),
             },
             ToolCall {
                 id: "failed".into(),
                 name: "unknown".into(),
-                args: serde_json::json!({"a":1,"b":2}),
+                args: serde_json::json!({"path":"x"}),
             },
         ]),
-        ModelReply::Text("加法成功，另一个工具不可用".into()),
+        ModelReply::Text("目录创建成功，另一个工具不可用".into()),
     ];
     let mut output = Vec::new();
     run_chat(
-        "计算\n".as_bytes(),
+        "建目录\n".as_bytes(),
         &mut output,
         Agent::new(FakeLlm::new(replies), 2),
         dir.store(),
@@ -333,13 +333,14 @@ fn tool_batch_results_are_auto_saved_as_a_complete_turn_at_eof() {
     let history = dir.store().load(&sessions[0].id).unwrap().history;
     assert_eq!(history.len(), 5);
     assert!(
-        matches!(&history[2], HistoryEntry::ToolResult(result) if result.call_id == "ok" && result.outcome == Ok(serde_json::json!(5)))
+        matches!(&history[2], HistoryEntry::ToolResult(result) if result.call_id == "ok" && result.outcome == Ok(serde_json::json!({"path":"demo","created":true})))
     );
     assert!(
         matches!(&history[3], HistoryEntry::ToolResult(result) if result.call_id == "failed" && result.outcome == Err("未知工具".into()))
     );
     let output = String::from_utf8(output).unwrap();
-    assert!(output.contains("[工具结果] 5"));
+    assert!(output.contains("[工具结果] {"));
+    assert!(output.contains(r#""created":true"#));
     assert!(output.contains("[工具失败] 未知工具"));
     assert!(!output.contains("自动保存失败"));
 }

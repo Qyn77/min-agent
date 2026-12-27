@@ -3,6 +3,7 @@ use rust_mini_agent::{
     llm::{FakeLlm, LanguageModel},
     message::{AssistantTurn, HistoryEntry, Message, ModelReply, Role, ToolCall},
     session,
+    tools::ToolExecutor,
 };
 use serde_json::json;
 use std::{
@@ -40,31 +41,44 @@ fn user(text: &str) -> HistoryEntry {
     })
 }
 
+fn session_workspace() -> PathBuf {
+    let path = std::env::temp_dir().join(format!(
+        "rust-mini-agent-session-ws-{}-{}",
+        std::process::id(),
+        NEXT_ID.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&path).unwrap();
+    path
+}
+
 fn completed_history() -> Vec<HistoryEntry> {
-    let mut agent = Agent::new(
+    let workspace = session_workspace();
+    let mut agent = Agent::with_tools(
         FakeLlm::new(vec![
             ModelReply::ToolCalls(vec![
                 ToolCall {
                     id: "a".into(),
-                    name: "add".into(),
-                    args: serde_json::json!({"a":12,"b":8}),
+                    name: "create_directory".into(),
+                    args: serde_json::json!({"path":"notes"}),
                 },
                 ToolCall {
                     id: "b".into(),
-                    name: "subtract".into(),
-                    args: serde_json::json!({"a":30,"b":7}),
+                    name: "write_file".into(),
+                    args: serde_json::json!({"path":"notes/a.txt","content":"hello"}),
                 },
                 ToolCall {
                     id: "c".into(),
                     name: "unknown".into(),
-                    args: serde_json::json!({"a":1,"b":2}),
+                    args: serde_json::json!({"path":"x"}),
                 },
             ]),
             ModelReply::Text("成功 20、23，另一个工具不可用".into()),
         ]),
         2,
+        ToolExecutor::new(&workspace),
     );
     agent.run("三个工具".into()).unwrap();
+    let _ = fs::remove_dir_all(&workspace);
     // 通过序列化移动出等价历史，测试无需访问 Agent 私有字段。
     serde_json::from_value(serde_json::to_value(agent.history()).unwrap()).unwrap()
 }
@@ -80,10 +94,10 @@ fn file_round_trip_preserves_multi_tool_results_and_errors() {
         serde_json::to_value(&loaded).unwrap()
     );
     assert!(
-        matches!(&loaded[2], HistoryEntry::ToolResult(result) if result.call_id == "a" && result.outcome == Ok(serde_json::json!(20)))
+        matches!(&loaded[2], HistoryEntry::ToolResult(result) if result.call_id == "a" && result.outcome == Ok(serde_json::json!({"path":"notes","created":true})))
     );
     assert!(
-        matches!(&loaded[3], HistoryEntry::ToolResult(result) if result.call_id == "b" && result.outcome == Ok(serde_json::json!(23)))
+        matches!(&loaded[3], HistoryEntry::ToolResult(result) if result.call_id == "b" && result.outcome == Ok(serde_json::json!({"path":"notes/a.txt","bytes_written":5})))
     );
     assert!(
         matches!(&loaded[4], HistoryEntry::ToolResult(result) if result.call_id == "c" && result.outcome == Err("未知工具".into()))
@@ -102,7 +116,7 @@ impl LanguageModel for RestoredModel {
             matches!(&history[0], HistoryEntry::Message(message) if message.content == "三个工具")
         );
         assert!(
-            matches!(&history[2], HistoryEntry::ToolResult(result) if result.outcome == Ok(serde_json::json!(20)))
+            matches!(&history[2], HistoryEntry::ToolResult(result) if result.outcome == Ok(serde_json::json!({"path":"notes","created":true})))
         );
         assert!(matches!(&history[6], HistoryEntry::Message(message) if message.content == "继续"));
         Ok(ModelReply::Text("已读取恢复的上下文".into()).into())
@@ -351,48 +365,38 @@ fn named_load_rejects_corrupt_metadata_versions_and_history() {
     assert!(store.load(&session.metadata.id).is_err());
 }
 
+fn legacy_history() -> serde_json::Value {
+    json!([
+        {"Message":{"role":"User","content":"计算 2 + 3"}},
+        {"ModelReply":{"ToolCalls":[
+            {"id":"a","name":"add","args":[12,8]},
+            {"id":"b","name":"subtract","args":[30,7]}
+        ]}},
+        {"ToolResult":{"call_id":"a","outcome":{"Ok":20}}},
+        {"ToolResult":{"call_id":"b","outcome":{"Ok":23}}},
+        {"ModelReply":{"Text":"结果是 20"}}
+    ])
+}
+
 #[test]
 fn legacy_versions_with_integer_arrays_load_and_resave_as_json_objects() {
     let dir = TestDir::new();
-    let mut old_history = serde_json::to_value(completed_history()).unwrap();
-    // 还原成版本 1～3 的旧形状，并用旧版 [a, b] 参数数组。
-    for entry in old_history.as_array_mut().unwrap() {
-        let Some(reply) = entry.get_mut("ModelReply") else {
-            continue;
-        };
-        if reply["tool_calls"]
-            .as_array()
-            .is_some_and(|calls| !calls.is_empty())
-        {
-            let mut calls = reply["tool_calls"].take();
-            for call in calls.as_array_mut().unwrap() {
-                let args = &call["args"];
-                call["args"] = json!([args["a"], args["b"]]);
-            }
-            *reply = json!({"ToolCalls": calls});
-        } else if let Some(text) = reply.get_mut("text") {
-            let text = text.take();
-            *reply = json!({"Text": text});
-        }
-    }
     fs::create_dir_all(dir.file().parent().unwrap()).unwrap();
     fs::write(
         dir.file(),
-        json!({"version":1,"history":old_history}).to_string(),
+        json!({"version":1,"history":legacy_history()}).to_string(),
     )
     .unwrap();
     let migrated = session::load(dir.file()).unwrap();
-    assert_eq!(
-        serde_json::to_value(&migrated).unwrap(),
-        serde_json::to_value(completed_history()).unwrap()
-    );
+    assert!(matches!(&migrated[1], HistoryEntry::ModelReply(turn)
+            if turn.tool_calls[0].args == json!({"a":12,"b":8})));
     // 版本 2、3 的多会话也原地兼容，读取不修改源文件，保存时升为版本 4。
     let store = session::SessionStore::new(dir.0.join("sessions"));
     let saved = store.create("旧版").unwrap();
     let path = dir.0.join(format!("sessions/{}.json", saved.metadata.id));
     let mut old: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     old["version"] = json!(2);
-    old["history"] = old_history;
+    old["history"] = legacy_history();
     fs::write(&path, old.to_string()).unwrap();
     let before = fs::read(&path).unwrap();
     let loaded = store.load(&saved.metadata.id).unwrap();
@@ -411,9 +415,7 @@ fn malformed_legacy_arrays_are_rejected_instead_of_silently_truncated() {
     let dir = TestDir::new();
     fs::create_dir_all(dir.file().parent().unwrap()).unwrap();
     for args in [json!([]), json!([1]), json!([1, 2, 3]), json!([1, "2"])] {
-        let mut history = serde_json::to_value(completed_history()).unwrap();
-        let calls = history[1]["ModelReply"]["tool_calls"].take();
-        history[1]["ModelReply"] = json!({"ToolCalls": calls});
+        let mut history = legacy_history();
         history[1]["ModelReply"]["ToolCalls"][0]["args"] = args;
         fs::write(
             dir.file(),
